@@ -125,16 +125,14 @@ std::vector<XMLColumnInfo> XMLSchemaInference::InferSchemaForMerge(const std::st
 std::vector<XMLColumnInfo> XMLSchemaInference::InferSchemaFromDocument(XMLDocRAII &doc,
                                                                        const XMLSchemaOptions &options) {
 	std::vector<XMLColumnInfo> columns;
+	// A document without records contributes no columns. Callers fall back to the opaque column.
 	if (!doc.IsValid()) {
-		// Fallback
-		columns.emplace_back("content", LogicalType::VARCHAR, false, "", 1.0);
 		return columns;
 	}
 
 	ApplyXsiNil(doc.doc);
 	xmlNodePtr root = xmlDocGetRootElement(doc.doc);
 	if (!root) {
-		columns.emplace_back("content", LogicalType::VARCHAR, false, "", 1.0);
 		return columns;
 	}
 
@@ -144,8 +142,6 @@ std::vector<XMLColumnInfo> XMLSchemaInference::InferSchemaFromDocument(XMLDocRAI
 	std::vector<xmlNodePtr> record_elements = IdentifyRecordElements(doc, root, options);
 
 	if (record_elements.empty()) {
-		// No records found
-		columns.emplace_back("content", LogicalType::VARCHAR, false, "", 1.0);
 		return columns;
 	}
 

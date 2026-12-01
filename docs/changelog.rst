@@ -1,6 +1,17 @@
 Changelog
 =========
 
+Unreleased
+----------
+
+Output change in ``read_xml``, ``read_html``, ``parse_xml`` and ``parse_html``.
+
+- A file with no element matching ``record_element`` contributes no columns to a
+  ``union_by_name`` read. It used to add an all-NULL ``content VARCHAR`` column, which also
+  widened a real ``content`` child to VARCHAR. A read where no file matches binds one
+  ``xml XML`` column (``html HTML`` for HTML) with no rows, as a streamed read already did. It
+  used to bind ``content VARCHAR``.
+
 v2.16.0 (Current)
 -----------------
 
