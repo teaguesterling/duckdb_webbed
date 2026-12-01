@@ -1,0 +1,112 @@
+# name: test/sql/read_xml_no_matching_records.test
+# description: a file with no element matching record_element contributes no columns
+# group: [sql]
+
+require webbed
+
+statement ok
+COPY (SELECT '<root><item><content><b>1</b></content></item></root>') TO '__TEST_DIR__/nomatch_has.xml' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\x01');
+
+statement ok
+COPY (SELECT '<root><other>x</other></root>') TO '__TEST_DIR__/nomatch_none.xml' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\x01');
+
+statement ok
+COPY (SELECT '<root><item><name>a</name></item></root>') TO '__TEST_DIR__/nomatch_has_plain.xml' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\x01');
+
+statement ok
+COPY (SELECT '<html><body><p>x</p></body></html>') TO '__TEST_DIR__/nomatch_none.html' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\x01');
+
+# An unmatched file does not widen a real content child to VARCHAR (XPath record_element)
+query II
+SELECT typeof(content), content
+FROM read_xml(['__TEST_DIR__/nomatch_has.xml', '__TEST_DIR__/nomatch_none.xml'], record_element := '/root/item', union_by_name := true);
+----
+STRUCT(b INTEGER)	{'b': 1}
+
+# Same with a plain tag record_element
+query II
+SELECT typeof(content), content
+FROM read_xml(['__TEST_DIR__/nomatch_has.xml', '__TEST_DIR__/nomatch_none.xml'], record_element := 'item', union_by_name := true);
+----
+STRUCT(b INTEGER)	{'b': 1}
+
+# An unmatched file adds no content column
+query II
+SELECT column_name, column_type
+FROM (DESCRIBE SELECT * FROM read_xml(['__TEST_DIR__/nomatch_has_plain.xml', '__TEST_DIR__/nomatch_none.xml'], record_element := '/root/item', union_by_name := true));
+----
+name	VARCHAR
+
+# File order does not matter
+query II
+SELECT typeof(content), content
+FROM read_xml(['__TEST_DIR__/nomatch_none.xml', '__TEST_DIR__/nomatch_has.xml'], record_element := '/root/item', union_by_name := true);
+----
+STRUCT(b INTEGER)	{'b': 1}
+
+query II
+SELECT column_name, column_type
+FROM (DESCRIBE SELECT * FROM read_xml(['__TEST_DIR__/nomatch_none.xml', '__TEST_DIR__/nomatch_has_plain.xml'], record_element := '/root/item', union_by_name := true));
+----
+name	VARCHAR
+
+# A single unmatched file binds the opaque xml column with no rows
+query II
+SELECT column_name, column_type
+FROM (DESCRIBE SELECT * FROM read_xml('__TEST_DIR__/nomatch_none.xml', record_element := '/root/item'));
+----
+xml	XML
+
+query I
+SELECT count(*) FROM read_xml('__TEST_DIR__/nomatch_none.xml', record_element := '/root/item');
+----
+0
+
+# Every file unmatched
+query II
+SELECT column_name, column_type
+FROM (DESCRIBE SELECT * FROM read_xml(['__TEST_DIR__/nomatch_none.xml', '__TEST_DIR__/nomatch_none.xml'], record_element := '/root/item', union_by_name := true));
+----
+xml	XML
+
+query I
+SELECT count(*) FROM read_xml(['__TEST_DIR__/nomatch_none.xml', '__TEST_DIR__/nomatch_none.xml'], record_element := '/root/item', union_by_name := true);
+----
+0
+
+# The streaming path binds the same schema as the DOM path
+query II
+SELECT column_name, column_type
+FROM (DESCRIBE SELECT * FROM read_xml('__TEST_DIR__/nomatch_none.xml', record_element := 'item', streaming := true, maximum_file_size := 10));
+----
+xml	XML
+
+query II
+SELECT column_name, column_type
+FROM (DESCRIBE SELECT * FROM read_xml('__TEST_DIR__/nomatch_none.xml', record_element := 'item'));
+----
+xml	XML
+
+# parse_xml with no matching record
+query II
+SELECT column_name, column_type
+FROM (DESCRIBE SELECT * FROM parse_xml('<root><other>x</other></root>', record_element := 'item'));
+----
+xml	XML
+
+query I
+SELECT count(*) FROM parse_xml('<root><other>x</other></root>', record_element := 'item');
+----
+0
+
+# read_html with no matching record
+query II
+SELECT column_name, column_type
+FROM (DESCRIBE SELECT * FROM read_html('__TEST_DIR__/nomatch_none.html', record_element := 'table'));
+----
+html	HTML
+
+query I
+SELECT count(*) FROM read_html('__TEST_DIR__/nomatch_none.html', record_element := 'table');
+----
+0
