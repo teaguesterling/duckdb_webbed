@@ -71,7 +71,7 @@ vector<OpenFileInfo> GlobFilePatterns(FileSystem &fs, const vector<string> &patt
 	vector<OpenFileInfo> files;
 	for (const auto &pattern : patterns) {
 		// Sorted for an order independent of the filesystem, as read_csv does. Readers keep it across threads.
-		auto matched = fs.Glob(pattern, nullptr);
+		auto matched = fs.Glob(pattern);
 		if (matched.empty() && !skip_missing) {
 			throw IOException("No files found that match the pattern \"%s\"", pattern);
 		}
