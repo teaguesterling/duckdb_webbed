@@ -31,8 +31,11 @@ struct XMLParseFailure {
 // XML_ERR_FATAL error and never throws.
 void XMLCaptureFirstError(void *failure, const xmlError *error);
 
-// Throw InvalidInputException for a failed parse. An empty file means string input. record is the 1-based record the
-// error fell in, known only to the SAX reader.
+// Throw OutOfMemoryException for a parse libxml2 could not allocate memory for.
+[[noreturn]] void ThrowLibxmlOutOfMemory(const std::string &file_path);
+
+// Throw InvalidInputException for a failed parse, or OutOfMemoryException when libxml2 ran out of memory. An empty file
+// means string input. record is the 1-based record the error fell in, known only to the SAX reader.
 [[noreturn]] void ThrowXMLParseError(const std::string &file, const XMLParseFailure &failure,
                                      optional_idx record = optional_idx(), const std::string &record_tag = "");
 

@@ -49,12 +49,6 @@ static bool HasComplexXPath(const std::string &record_element) {
 // libxml2 allocation failure is a transient resource condition, not a per-file data
 // quality problem, so callers throw this regardless of ignore_errors and let the
 // per-file catch blocks re-raise OutOfMemoryException so the scan fails loudly.
-[[noreturn]] static void ThrowLibxmlOutOfMemory(const std::string &file_path) {
-	throw duckdb::OutOfMemoryException(
-	    "Failed to parse file \"%s\": libxml2 could not allocate memory (the system may be under memory pressure)",
-	    file_path);
-}
-
 // Resolve a datetime_format preset name or format string to a list of format strings
 std::vector<std::string> ResolveDatetimeFormat(const std::string &input) {
 	if (input == "auto") {

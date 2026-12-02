@@ -91,8 +91,17 @@ static std::string TrimTrailingNewlines(std::string text) {
 	return text;
 }
 
+void ThrowLibxmlOutOfMemory(const std::string &file_path) {
+	throw OutOfMemoryException(
+	    "Failed to parse file \"%s\": libxml2 could not allocate memory (the system may be under memory pressure)",
+	    file_path);
+}
+
 void ThrowXMLParseError(const std::string &file, const XMLParseFailure &failure, optional_idx record,
                         const std::string &record_tag) {
+	if (failure.captured && failure.error.code == XML_ERR_NO_MEMORY) {
+		ThrowLibxmlOutOfMemory(file);
+	}
 	unordered_map<string, string> extra_info;
 	std::string message = file.empty() ? "Invalid XML input" : "Invalid XML in '" + file + "'";
 	if (!file.empty()) {
