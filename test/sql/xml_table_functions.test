@@ -20,7 +20,7 @@ true
 statement error
 SELECT * FROM read_xml_objects('test/invalid/invalid.xml');
 ----
-contains invalid XML
+Invalid XML in 'test/invalid/invalid.xml'
 
 # Test read_xml_objects with invalid XML and ignore_errors=true
 query I
@@ -32,7 +32,7 @@ SELECT count(*) FROM read_xml_objects('test/invalid/invalid.xml', ignore_errors 
 statement error
 SELECT * FROM read_xml('test/invalid/invalid.xml', streaming := true, maximum_file_size := 1);
 ----
-SAX parsing error
+Invalid XML in 'test/invalid/invalid.xml'
 
 # malformed XML should be skipped when ignore_errors := true in streaming mode
 query I
@@ -50,7 +50,7 @@ SELECT count(*) FROM read_xml('test/invalid/truncated_records.xml', ignore_error
 statement error
 SELECT * FROM read_xml('test/invalid/truncated_records.xml', streaming := true, maximum_file_size := 1);
 ----
-SAX parsing error
+Invalid XML in 'test/invalid/truncated_records.xml'
 
 query I
 SELECT count(*) FROM read_xml('test/invalid/truncated_records.xml', streaming := true, maximum_file_size := 1, ignore_errors := true);
@@ -66,7 +66,7 @@ SELECT count(*) FROM read_xml('test/invalid/trailing_garbage.xml', ignore_errors
 statement error
 SELECT * FROM read_xml('test/invalid/trailing_garbage.xml', streaming := true, maximum_file_size := 1);
 ----
-SAX parsing error
+Invalid XML in 'test/invalid/trailing_garbage.xml'
 
 query I
 SELECT count(*) FROM read_xml('test/invalid/trailing_garbage.xml', streaming := true, maximum_file_size := 1, ignore_errors := true);

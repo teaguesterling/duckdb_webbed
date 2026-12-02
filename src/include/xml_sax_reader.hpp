@@ -1,6 +1,7 @@
 #pragma once
 
 #include "duckdb.hpp"
+#include "xml_parse_error.hpp"
 #include "xml_schema_inference.hpp"
 #include "duckdb/common/file_system.hpp"
 #include <libxml/parser.h>
@@ -35,8 +36,6 @@ public:
 
 	// Hand over the document holding the kept records. Valid once parsing stops.
 	xmlDocPtr TakeDocument();
-
-	static std::string DescribeParseError(xmlParserCtxtPtr ctx);
 
 	// Callback state, public for the libxml2 handlers in the implementation file.
 	struct State {
@@ -78,12 +77,14 @@ private:
 	static constexpr idx_t CHUNK_SIZE = 65536;
 
 	void CheckMemory();
+	[[noreturn]] void ThrowParseError();
 
 	std::string filename;
 	std::unique_ptr<FileHandle> file;
 	xmlSAXHandler handler;
 	xmlParserCtxtPtr ctxt = nullptr;
 	State state;
+	XMLParseFailure failure;
 	std::vector<char> buffer;
 	std::string prefix;
 	idx_t prefix_offset = 0;

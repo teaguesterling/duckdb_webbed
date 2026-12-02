@@ -8,13 +8,13 @@ require webbed
 statement error
 SELECT * FROM parse_xml('<orders><order><a>1</a></order><order><a>2</a></orders>', record_element := 'order');
 ----
-Input contains invalid XML
+Invalid XML input
 
 # Explicit columns skip inference, and malformed input still raises
 statement error
 SELECT * FROM parse_xml('<orders><order><a>1</a></order><order><a>2</a></orders>', record_element := 'order', columns := {a: 'INT'});
 ----
-Input contains invalid XML
+Invalid XML input
 
 # ignore_errors skips the malformed document, as read_xml skips a malformed file
 query I

@@ -24,7 +24,7 @@ SELECT * FROM parse_xml_objects('<catalog><book><title>DuckDB</title><price>29.9
 statement error
 SELECT * FROM parse_xml_objects('invalid xml');
 ----
-Invalid Input Error: Input contains invalid XML
+Invalid Input Error: Invalid XML input
 
 # parse_xml_objects with invalid XML and ignore_errors=true (should return empty)
 query I
@@ -95,7 +95,7 @@ true
 statement error
 SELECT * FROM parse_xml('not valid xml');
 ----
-Invalid Input Error: Input contains invalid XML
+Invalid Input Error: Invalid XML input
 
 # parse_xml with ignore_errors=true
 query I

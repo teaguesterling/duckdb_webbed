@@ -273,10 +273,10 @@ static int FileHandleReaderRead(void *context, char *buffer, int len) {
 	}
 }
 
-XMLDocRAII ParseXMLFile(FileHandle &handle, bool is_html) {
+XMLDocRAII ParseXMLFile(FileHandle &handle, bool is_html, XMLParseFailure *failure) {
 	FileHandleReader reader(handle);
 	std::string html_encoding = is_html ? DetectHTMLHandleEncoding(handle, reader.prefix) : "UTF-8";
-	XMLDocRAII doc(FileHandleReaderRead, &reader, is_html, html_encoding);
+	XMLDocRAII doc(FileHandleReaderRead, &reader, is_html, html_encoding, failure, handle.path.c_str());
 	if (reader.error) {
 		std::rethrow_exception(reader.error);
 	}
