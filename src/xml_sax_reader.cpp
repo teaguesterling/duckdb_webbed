@@ -104,7 +104,8 @@ static void StreamStartElement(void *ctx, const xmlChar *localname, const xmlCha
 		           NameEquals(s.root_element, localname, prefix, s.keep_prefix)) {
 			s.root_depth = s.depth;
 		}
-		if (s.record_depth == 0 && HasXsiNilTrue(nb_attributes, attributes)) {
+		// The last nb_defaulted attributes come from the DTD, which DOM's xsi:nil check doesn't read
+		if (s.record_depth == 0 && HasXsiNilTrue(nb_attributes - nb_defaulted, attributes)) {
 			s.nil_depth = s.depth;
 		}
 	}
