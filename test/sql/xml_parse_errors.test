@@ -1,6 +1,6 @@
 # name: test/sql/xml_parse_errors.test
 # description: A malformed file's error names where the XML is wrong, using libxml2's report (issue #285)
-# group: [webbed]
+# group: [sql]
 
 require webbed
 
