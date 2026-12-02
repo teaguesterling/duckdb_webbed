@@ -38,8 +38,8 @@ static void AppendFormatted(void *data, const char *msg, ...) {
 	va_end(args);
 }
 
-// libxml2 marks the name stack deprecated but doesn't offer an accessor for it. It is the stack the parser reports in its own
-// "Premature end of data" errors.
+// libxml2 marks the name stack deprecated but doesn't offer an accessor for it. It is the stack the parser reports in
+// its own "Premature end of data" errors.
 #if defined(__GNUC__) || defined(__clang__)
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wdeprecated-declarations"

@@ -69,9 +69,8 @@ struct XMLDocRAII {
 	// A non-null failure records the first parse error for ThrowXMLParseError, and url names the input in its report.
 	explicit XMLDocRAII(const std::string &xml_str, XMLParseFailure *failure = nullptr, const char *url = nullptr);
 	// An HTML parse throws InvalidInputException past a libxml2 resource limit, such as LIBXML_MAX_TREE_DEPTH.
-	XMLDocRAII(const std::string &content, bool is_html,
-	           HTMLInputEncoding html_input = HTMLInputEncoding::DECODED_TEXT, XMLParseFailure *failure = nullptr,
-	           const char *url = nullptr);
+	XMLDocRAII(const std::string &content, bool is_html, HTMLInputEncoding html_input = HTMLInputEncoding::DECODED_TEXT,
+	           XMLParseFailure *failure = nullptr, const char *url = nullptr);
 	// Parse input pulled through a libxml2 read callback. HTML input is decoded as `html_encoding`.
 	XMLDocRAII(xmlInputReadCallback read, void *context, bool is_html, const std::string &html_encoding = "UTF-8",
 	           XMLParseFailure *failure = nullptr, const char *url = nullptr);

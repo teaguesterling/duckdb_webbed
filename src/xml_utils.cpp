@@ -384,8 +384,8 @@ XMLDocRAII::XMLDocRAII(const std::string &xml_str, XMLParseFailure *failure, con
 	xpath_ctx = NewDocumentXPathContext(doc);
 }
 
-XMLDocRAII::XMLDocRAII(const std::string &content, bool is_html, HTMLInputEncoding html_input,
-                       XMLParseFailure *failure, const char *url) {
+XMLDocRAII::XMLDocRAII(const std::string &content, bool is_html, HTMLInputEncoding html_input, XMLParseFailure *failure,
+                       const char *url) {
 	if (is_html) {
 		doc = XMLUtils::ParseHTMLDocument(content.data(), content.size(), html_input).release();
 		xpath_ctx = NewDocumentXPathContext(doc);

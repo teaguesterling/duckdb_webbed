@@ -374,8 +374,8 @@ static bool InferFileColumns(FileSystem &fs, const std::string &file_path, const
 	// One parse serves both the validity check (CheckXML parses identically) and inference,
 	// instead of parsing the file twice at bind.
 	XMLParseFailure failure;
-	XMLDocRAII doc = parse_from_handle ? ParseXMLFile(*handle, false, &failure)
-	                                   : XMLDocRAII(content, &failure, file_path.c_str());
+	XMLDocRAII doc =
+	    parse_from_handle ? ParseXMLFile(*handle, false, &failure) : XMLDocRAII(content, &failure, file_path.c_str());
 	if (!doc.IsValid()) {
 		if (doc.HadResourceError()) {
 			ThrowLibxmlOutOfMemory(file_path);
