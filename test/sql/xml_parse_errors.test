@@ -32,6 +32,12 @@ SELECT * FROM read_xml('test/invalid/mismatch_mid.xml', maximum_file_size := 1);
 ----
 Invalid XML in 'test/invalid/mismatch_mid.xml' at line 5, column 32, in record 3 (<item>), at /root/item/name
 
+# With max_depth 0 the root is the record, whatever record_element names
+statement error
+SELECT * FROM read_xml('test/invalid/mismatch_mid.xml', maximum_file_size := 1, max_depth := 0, record_element := 'item');
+----
+in record 1 (<root>), at /root/item/name
+
 # The report is libxml2's, with the source line
 statement error
 SELECT * FROM read_xml('test/invalid/mismatch_mid.xml', maximum_file_size := 1);

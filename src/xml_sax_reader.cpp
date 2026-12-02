@@ -377,7 +377,7 @@ void XMLRecordStream::ThrowParseError() {
 	if (state.record_depth == 0) {
 		ThrowXMLParseError(filename, failure);
 	}
-	std::string tag = state.record_tag;
+	std::string tag = state.root_is_record ? std::string() : state.record_tag;
 	if (tag.empty() && StringUtil::StartsWith(failure.element_path, "/") &&
 	    !StringUtil::StartsWith(failure.element_path, "//")) {
 		auto names = StringUtil::Split(failure.element_path.substr(1), '/');
