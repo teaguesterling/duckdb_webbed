@@ -244,11 +244,12 @@ bool ParseRecordPath(const std::string &record_element, RecordPath &path) {
 		return false;
 	}
 	for (const auto &step : StringUtil::Split(rest, '/')) {
-		if (step.empty() || xmlValidateQName(reinterpret_cast<const xmlChar *>(step.c_str()), 0) != 0) {
+		// A prefixed path goes to XPath, which resolves each prefix to the namespace the document binds it to
+		if (step.empty() || step.find(':') != std::string::npos ||
+		    xmlValidateNCName(reinterpret_cast<const xmlChar *>(step.c_str()), 0) != 0) {
 			return false;
 		}
-		auto colon = step.find(':');
-		path.steps.push_back(colon == std::string::npos ? step : step.substr(colon + 1));
+		path.steps.push_back(step);
 	}
 	return true;
 }

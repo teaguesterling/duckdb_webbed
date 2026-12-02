@@ -60,11 +60,25 @@ SELECT id, name FROM read_xml('{TEST_DIR}/rp_ns.xml', record_element := '//catal
 1	x
 2	y
 
-query II
-SELECT id, name FROM read_xml('{TEST_DIR}/rp_ns.xml', record_element := 'c:catalog/c:item') ORDER BY id;
+# A prefixed step matches only elements in the namespace its prefix is bound to
+statement ok
+COPY (SELECT '<root xmlns:a="urn:example:a" xmlns:b="urn:example:b"><a:item><id>1</id></a:item><b:item><id>2</id></b:item></root>') TO '{TEST_DIR}/rp_mixed.xml' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\x01');
+
+query I
+SELECT id FROM read_xml('{TEST_DIR}/rp_mixed.xml', record_element := '/root/a:item');
 ----
-1	x
-2	y
+1
+
+query I
+SELECT id FROM read_xml('{TEST_DIR}/rp_mixed.xml', record_element := 'root/b:item');
+----
+2
+
+query I
+SELECT id FROM read_xml('{TEST_DIR}/rp_mixed.xml', record_element := '/root/item') ORDER BY id;
+----
+1
+2
 
 # namespaces modes do not change which elements match
 query I

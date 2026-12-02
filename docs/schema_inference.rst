@@ -56,8 +56,9 @@ A ``record_element`` is a tag name, a path of element names, or any other XPath 
      - What libxml2's XPath 1.0 selects, starting at the document
 
 A tag name or a path of element names matches each step by local name, so it finds elements in a
-default namespace (``<catalog xmlns="...">``) and ignores a prefix in either the document or the
-step. XPath 1.0 can't name a default namespace, so any other expression only finds such elements
+default namespace (``<catalog xmlns="...">``) and ignores a prefix in the document. A path with a
+prefixed step, such as ``'/root/a:item'``, is XPath: it matches only elements in the namespace the
+document binds ``a`` to on its root element. XPath 1.0 can't name a default namespace, so any other expression only finds such elements
 through ``local-name()``, as in ``'//*[local-name()="item"][@status="active"]'``.
 
 A read whose ``record_element`` matches no element in any file read for schema inference raises an
