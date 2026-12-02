@@ -47,7 +47,7 @@ Schema Inference Parameters
    * - ``record_element``
      - VARCHAR
      - NULL
-     - XPath or tag name identifying which elements become table rows. If not specified, immediate children of root become rows.
+     - Which elements become table rows: a tag name, a path of element names, or an XPath expression. A tag name or a path of element names (``root/item``, ``/root/item``, ``//parent/item``) matches each step by local name, in any namespace, and a relative path starts at the document as in XPath. If not specified, immediate children of root become rows. When it matches no element in any file read for schema inference, the read raises an error that names the root element. Pass ``columns`` to read a file that may have no records as no rows.
    * - ``root_element``
      - VARCHAR
      - NULL
@@ -103,7 +103,7 @@ Type Handling Parameters
    * - ``streaming``
      - BOOLEAN
      - true
-     - Enable SAX-based streaming for files exceeding ``maximum_file_size``. When true (default), oversized files are parsed using SAX instead of raising an error. SAX processes XML as a stream without building a DOM tree, reducing peak memory to proportional to a single record. A single record may span at most a quarter of ``memory_limit``, since its tree takes about three times its size outside the buffer manager. The record's start tag and its entity references, counted at their expanded size, are part of that span, and no single element may be buffered past it. Schema inference ends its sample once the sampled records reach the same size, so a field first seen after that point needs ``columns``. Set to false to error on oversized files (original behavior). Only supports simple tag names for ``record_element``. Not available for HTML.
+     - Enable SAX-based streaming for files exceeding ``maximum_file_size``. When true (default), oversized files are parsed using SAX instead of raising an error. SAX processes XML as a stream without building a DOM tree, reducing peak memory to proportional to a single record. A single record may span at most a quarter of ``memory_limit``, since its tree takes about three times its size outside the buffer manager. The record's start tag and its entity references, counted at their expanded size, are part of that span, and no single element may be buffered past it. Schema inference ends its sample once the sampled records reach the same size, so a field first seen after that point needs ``columns``. Set to false to error on oversized files (original behavior). Streams a tag name or a path of element names as ``record_element``. Any other XPath needs the file to fit within ``maximum_file_size``. Not available for HTML.
    * - ``preserve_whitespace``
      - BOOLEAN
      - true

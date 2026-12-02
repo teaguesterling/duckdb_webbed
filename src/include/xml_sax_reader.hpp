@@ -31,6 +31,14 @@ public:
 		return state.records;
 	}
 
+	// The root element's name and default namespace, set when its start tag is parsed
+	const std::string &RootName() const {
+		return state.root_name;
+	}
+	const std::string &RootDefaultNamespace() const {
+		return state.root_default_namespace;
+	}
+
 	// Free the records returned so far, along with finished elements outside any record.
 	void ReleaseRecords();
 
@@ -40,6 +48,12 @@ public:
 	// Callback state, public for the libxml2 handlers in the implementation file.
 	struct State {
 		std::string record_tag;
+		// A record_element path, matched against the local names of the open elements
+		bool use_record_path = false;
+		RecordPath record_path;
+		std::vector<std::string> open_names;
+		std::string root_name;
+		std::string root_default_namespace;
 		std::string root_element;
 		bool root_is_record = false;
 		bool keep_prefix = false;
@@ -93,9 +107,11 @@ private:
 
 class SAXStreamReader {
 public:
-	// Infer the schema from the first sample_size records.
+	// Infer the schema from the first sample_size records. report, when given, learns whether any
+	// record matched and what the root element is.
 	static std::vector<XMLColumnInfo> InferSchemaFromStream(FileSystem &fs, const std::string &filename,
-	                                                        const XMLSchemaOptions &options);
+	                                                        const XMLSchemaOptions &options,
+	                                                        RecordMatchReport *report = nullptr);
 
 	// Opt-in second bind-time pass (sample_size <= 0): stream the whole file and widen to VARCHAR any
 	// column whose out-of-sample values don't cast to the sampled type, and append child elements first

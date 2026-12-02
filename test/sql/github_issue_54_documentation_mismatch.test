@@ -86,7 +86,7 @@ true
 
 # Test 3.3: record_element parameter (documented, exists)
 query I
-SELECT count(*) >= 0 FROM read_xml('test/xml/simple.xml', record_element='item');
+SELECT count(*) >= 0 FROM read_xml('test/xml/simple.xml', record_element='book');
 ----
 true
 

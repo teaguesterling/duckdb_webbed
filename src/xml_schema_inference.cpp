@@ -122,8 +122,8 @@ std::vector<XMLColumnInfo> XMLSchemaInference::InferSchemaForMerge(const std::st
 	return InferSchemaFromDocument(doc, options);
 }
 
-std::vector<XMLColumnInfo> XMLSchemaInference::InferSchemaFromDocument(XMLDocRAII &doc,
-                                                                       const XMLSchemaOptions &options) {
+std::vector<XMLColumnInfo> XMLSchemaInference::InferSchemaFromDocument(XMLDocRAII &doc, const XMLSchemaOptions &options,
+                                                                       RecordMatchReport *report) {
 	std::vector<XMLColumnInfo> columns;
 	// A document without records contributes no columns. Callers fall back to the opaque column.
 	if (!doc.IsValid()) {
@@ -141,6 +141,14 @@ std::vector<XMLColumnInfo> XMLSchemaInference::InferSchemaFromDocument(XMLDocRAI
 	// At max_depth >= 1: children of root are records
 	std::vector<xmlNodePtr> record_elements = IdentifyRecordElements(doc, root, options);
 
+	if (report) {
+		report->matched = !record_elements.empty();
+		report->root_name = (root->ns && root->ns->prefix ? std::string((const char *)root->ns->prefix) + ":" : "") +
+		                    (const char *)root->name;
+		if (root->ns && !root->ns->prefix && root->ns->href) {
+			report->root_default_namespace = (const char *)root->ns->href;
+		}
+	}
 	if (record_elements.empty()) {
 		return columns;
 	}
@@ -215,10 +223,57 @@ static void CollectElementsByLocalName(xmlNodePtr node, const xmlChar *name, std
 	}
 }
 
+bool ParseRecordPath(const std::string &record_element, RecordPath &path) {
+	std::string rest = record_element;
+	path = RecordPath();
+	if (StringUtil::StartsWith(rest, "//")) {
+		path.descendant = true;
+		rest = rest.substr(2);
+	} else if (StringUtil::StartsWith(rest, "./")) {
+		rest = rest.substr(2);
+	} else if (StringUtil::StartsWith(rest, "/")) {
+		rest = rest.substr(1);
+	} else if (rest.find('/') == std::string::npos) {
+		return false;
+	}
+	if (path.descendant && rest.find('/') == std::string::npos) {
+		return false;
+	}
+	// Split drops a trailing empty piece, so `a/` would otherwise pass as `a`
+	if (rest.empty() || StringUtil::EndsWith(rest, "/")) {
+		return false;
+	}
+	for (const auto &step : StringUtil::Split(rest, '/')) {
+		if (step.empty() || xmlValidateQName(reinterpret_cast<const xmlChar *>(step.c_str()), 0) != 0) {
+			return false;
+		}
+		auto colon = step.find(':');
+		path.steps.push_back(colon == std::string::npos ? step : step.substr(colon + 1));
+	}
+	return true;
+}
+
+// Collects the outermost elements that path matches, as streaming does
+static void CollectElementsByPath(xmlNodePtr node, const RecordPath &path, std::vector<const char *> &names,
+                                  std::vector<xmlNodePtr> &out) {
+	names.push_back(reinterpret_cast<const char *>(node->name));
+	if (path.Matches(names)) {
+		out.push_back(node);
+	} else if (path.descendant || names.size() < path.steps.size()) {
+		for (xmlNodePtr child = node->children; child; child = child->next) {
+			if (child->type == XML_ELEMENT_NODE) {
+				CollectElementsByPath(child, path, names, out);
+			}
+		}
+	}
+	names.pop_back();
+}
+
 // Resolve record_element to its nodes in document order. A bare tag, or `//tag`, matches by local
 // name regardless of namespace: the outermost nodes of //*[local-name()='tag'], found by walking the
-// tree instead of calling local-name() on every node. Anything else is evaluated as XPath. A tag that
-// cannot sit inside that XPath literal (a quote or NUL) still goes to XPath, which rejects it.
+// tree instead of calling local-name() on every node. A path of element names matches the same way
+// at each step. Anything else is evaluated as XPath from the document. A tag that cannot sit inside
+// that XPath literal (a quote or NUL) still goes to XPath, which rejects it.
 static std::vector<xmlNodePtr> FindRecordElements(XMLDocRAII &doc, const std::string &record_element) {
 	auto is_simple = [](const std::string &tag) {
 		return tag.find_first_of("/[@") == std::string::npos;
@@ -246,6 +301,19 @@ static std::vector<xmlNodePtr> FindRecordElements(XMLDocRAII &doc, const std::st
 	}
 
 	std::vector<xmlNodePtr> nodes;
+	RecordPath path;
+	if (!simple && ParseRecordPath(record_element, path)) {
+		xmlNodePtr root = xmlDocGetRootElement(doc.doc);
+		if (root) {
+			std::vector<const char *> names;
+			CollectElementsByPath(root, path, names, nodes);
+		}
+		return nodes;
+	}
+	// A relative expression starts from the document, so `root/item` reads as `/root/item`
+	if (doc.xpath_ctx) {
+		doc.xpath_ctx->node = reinterpret_cast<xmlNodePtr>(doc.doc);
+	}
 	xmlXPathObjectPtr xpath_obj = EvalXPathChecked(doc.xpath_ctx, xpath_expr);
 	if (xpath_obj && xpath_obj->nodesetval) {
 		for (int i = 0; i < xpath_obj->nodesetval->nodeNr; i++) {

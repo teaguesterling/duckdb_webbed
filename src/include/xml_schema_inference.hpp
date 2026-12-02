@@ -29,6 +29,43 @@ struct ForceListPattern {
 // unsupported XPath.
 std::vector<ForceListPattern> ParseForceList(const Value &value);
 
+// A record_element path made only of element names and '/', such as `root/item` or `//parent/item`.
+// Steps are local names from outer to inner, matched regardless of namespace. A descendant path
+// (`//a/b`) starts at any depth. Any other path starts at the root element, as XPath resolves a
+// relative path from the document.
+struct RecordPath {
+	bool descendant = false;
+	std::vector<std::string> steps;
+
+	// Whether an element whose ancestors and own local name are `names`, root first, starts a record
+	template <class NAMES>
+	bool Matches(const NAMES &names) const {
+		if (names.size() < steps.size() || (!descendant && names.size() != steps.size())) {
+			return false;
+		}
+		auto offset = names.size() - steps.size();
+		for (idx_t i = 0; i < steps.size(); i++) {
+			if (steps[i] != names[offset + i]) {
+				return false;
+			}
+		}
+		return true;
+	}
+};
+
+// Parses a record_element of two or more steps, or one step after '/'. Returns false for a bare tag
+// or `//tag`, which match by name elsewhere, and for anything that needs XPath (predicates,
+// wildcards, axes, functions, attributes).
+bool ParseRecordPath(const std::string &record_element, RecordPath &path);
+
+// What one file's schema inference saw of record_element, for the error a read raises when no file
+// has a record
+struct RecordMatchReport {
+	bool matched = false;
+	std::string root_name;              // The root element's name as written
+	std::string root_default_namespace; // The URI of the root element's default namespace, if it has one
+};
+
 // DuckDB's VARCHAR to TIMESTAMPTZ and TIMETZ casts, bound once for the query. Defined in xml_schema_inference.cpp.
 struct XMLZoneCasts;
 
@@ -221,7 +258,9 @@ public:
 	static std::vector<XMLColumnInfo> InferSchemaForMerge(const std::string &xml_content,
 	                                                      const XMLSchemaOptions &options);
 	// InferSchemaForMerge over an already parsed document, for callers that parsed it to check validity.
-	static std::vector<XMLColumnInfo> InferSchemaFromDocument(XMLDocRAII &doc, const XMLSchemaOptions &options);
+	// report, when given, learns whether record_element matched and what the root element is
+	static std::vector<XMLColumnInfo> InferSchemaFromDocument(XMLDocRAII &doc, const XMLSchemaOptions &options,
+	                                                          RecordMatchReport *report = nullptr);
 
 	// Extract structured data according to inferred schema
 	static std::vector<std::vector<Value>> ExtractData(const std::string &xml_content,

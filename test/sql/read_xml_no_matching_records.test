@@ -50,42 +50,34 @@ FROM (DESCRIBE SELECT * FROM read_xml(['__TEST_DIR__/nomatch_none.xml', '__TEST_
 ----
 name	VARCHAR
 
-# A single unmatched file binds the opaque xml column with no rows
-query II
-SELECT column_name, column_type
-FROM (DESCRIBE SELECT * FROM read_xml('__TEST_DIR__/nomatch_none.xml', record_element := '/root/item'));
+# A single unmatched file raises, since an empty result would hide a misspelled record_element
+statement error
+SELECT * FROM read_xml('__TEST_DIR__/nomatch_none.xml', record_element := '/root/item');
 ----
-xml	XML
+read_xml: record_element '/root/item' matched no element in
 
+# With columns, inference does not run and the file reads as no rows
 query I
-SELECT count(*) FROM read_xml('__TEST_DIR__/nomatch_none.xml', record_element := '/root/item');
+SELECT count(*) FROM read_xml('__TEST_DIR__/nomatch_none.xml', record_element := '/root/item', columns := {'item': 'VARCHAR'});
 ----
 0
 
 # Every file unmatched
-query II
-SELECT column_name, column_type
-FROM (DESCRIBE SELECT * FROM read_xml(['__TEST_DIR__/nomatch_none.xml', '__TEST_DIR__/nomatch_none.xml'], record_element := '/root/item', union_by_name := true));
+statement error
+SELECT * FROM read_xml(['__TEST_DIR__/nomatch_none.xml', '__TEST_DIR__/nomatch_none.xml'], record_element := '/root/item', union_by_name := true);
 ----
-xml	XML
+matched no element in the 2 files read for schema inference
 
-query I
-SELECT count(*) FROM read_xml(['__TEST_DIR__/nomatch_none.xml', '__TEST_DIR__/nomatch_none.xml'], record_element := '/root/item', union_by_name := true);
+# The streaming path raises the same error as the DOM path
+statement error
+SELECT * FROM read_xml('__TEST_DIR__/nomatch_none.xml', record_element := 'item', streaming := true, maximum_file_size := 10);
 ----
-0
+whose root element is <root>
 
-# The streaming path binds the same schema as the DOM path
-query II
-SELECT column_name, column_type
-FROM (DESCRIBE SELECT * FROM read_xml('__TEST_DIR__/nomatch_none.xml', record_element := 'item', streaming := true, maximum_file_size := 10));
+statement error
+SELECT * FROM read_xml('__TEST_DIR__/nomatch_none.xml', record_element := 'item');
 ----
-xml	XML
-
-query II
-SELECT column_name, column_type
-FROM (DESCRIBE SELECT * FROM read_xml('__TEST_DIR__/nomatch_none.xml', record_element := 'item'));
-----
-xml	XML
+whose root element is <root>
 
 # parse_xml with no matching record
 query II

@@ -1,0 +1,243 @@
+# name: test/sql/record_element_paths.test
+# description: a record_element path of element names matches by local name, streams, and raises when nothing matches
+# group: [sql]
+
+require webbed
+
+statement ok
+COPY (SELECT '<root><item><id>1</id><name>x</name></item><item><id>2</id><name>y</name></item></root>') TO '{TEST_DIR}/rp_plain.xml' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\x01');
+
+statement ok
+COPY (SELECT '<catalog xmlns="urn:example:catalog"><item><id>1</id><name>x</name></item><item><id>2</id><name>y</name></item></catalog>') TO '{TEST_DIR}/rp_ns.xml' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\x01');
+
+statement ok
+COPY (SELECT '<root><item><id>9</id><name>top</name></item><group><item><id>1</id><name>x</name></item></group><other><group><item><id>2</id><name>y</name></item></group></other></root>') TO '{TEST_DIR}/rp_deep.xml' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\x01');
+
+statement ok
+COPY (SELECT '<root><a><b><v>1</v><a><b><v>2</v></b></a></b></a></root>') TO '{TEST_DIR}/rp_nested.xml' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\x01');
+
+# A relative path resolves from the document, like XPath
+query II
+SELECT id, name FROM read_xml('{TEST_DIR}/rp_plain.xml', record_element := 'root/item') ORDER BY id;
+----
+1	x
+2	y
+
+query II
+SELECT id, name FROM read_xml('{TEST_DIR}/rp_plain.xml', record_element := '/root/item') ORDER BY id;
+----
+1	x
+2	y
+
+query II
+SELECT id, name FROM read_xml('{TEST_DIR}/rp_plain.xml', record_element := './root/item') ORDER BY id;
+----
+1	x
+2	y
+
+query II
+SELECT id, name FROM read_xml('{TEST_DIR}/rp_plain.xml', record_element := '//root/item') ORDER BY id;
+----
+1	x
+2	y
+
+# Under a default namespace, each step matches by local name
+query II
+SELECT id, name FROM read_xml('{TEST_DIR}/rp_ns.xml', record_element := '/catalog/item') ORDER BY id;
+----
+1	x
+2	y
+
+query II
+SELECT id, name FROM read_xml('{TEST_DIR}/rp_ns.xml', record_element := 'catalog/item') ORDER BY id;
+----
+1	x
+2	y
+
+query II
+SELECT id, name FROM read_xml('{TEST_DIR}/rp_ns.xml', record_element := '//catalog/item') ORDER BY id;
+----
+1	x
+2	y
+
+query II
+SELECT id, name FROM read_xml('{TEST_DIR}/rp_ns.xml', record_element := 'c:catalog/c:item') ORDER BY id;
+----
+1	x
+2	y
+
+# namespaces modes do not change which elements match
+query I
+SELECT count(*) FROM read_xml('{TEST_DIR}/rp_ns.xml', record_element := '/catalog/item', namespaces := 'strip');
+----
+2
+
+query I
+SELECT count(*) FROM read_xml('{TEST_DIR}/rp_ns.xml', record_element := '/catalog/item', namespaces := 'keep');
+----
+2
+
+query I
+SELECT count(*) FROM read_xml('{TEST_DIR}/rp_ns.xml', record_element := '/catalog/item', namespaces := 'auto');
+----
+2
+
+# An absolute path pins the depth. A // path matches the parent at any depth.
+query I
+SELECT id FROM read_xml('{TEST_DIR}/rp_deep.xml', record_element := '/root/group/item') ORDER BY id;
+----
+1
+
+query I
+SELECT id FROM read_xml('{TEST_DIR}/rp_deep.xml', record_element := '//group/item') ORDER BY id;
+----
+1
+2
+
+query I
+SELECT id FROM read_xml('{TEST_DIR}/rp_deep.xml', record_element := '/root/item') ORDER BY id;
+----
+9
+
+# A match inside a match stays part of the outer record, as with a tag name
+query I
+SELECT count(*) FROM read_xml('{TEST_DIR}/rp_nested.xml', record_element := '//a/b');
+----
+1
+
+# A relative XPath expression also resolves from the document
+query II
+SELECT id, name FROM read_xml('{TEST_DIR}/rp_plain.xml', record_element := 'root/item[id=2]');
+----
+2	y
+
+# A file over maximum_file_size streams a path of element names through SAX
+query II
+SELECT id, name FROM read_xml('{TEST_DIR}/rp_plain.xml', record_element := 'root/item', maximum_file_size := 10) ORDER BY id;
+----
+1	x
+2	y
+
+query II
+SELECT id, name FROM read_xml('{TEST_DIR}/rp_plain.xml', record_element := '/root/item', maximum_file_size := 10) ORDER BY id;
+----
+1	x
+2	y
+
+query II
+SELECT id, name FROM read_xml('{TEST_DIR}/rp_ns.xml', record_element := '/catalog/item', maximum_file_size := 10) ORDER BY id;
+----
+1	x
+2	y
+
+query II
+SELECT id, name FROM read_xml('{TEST_DIR}/rp_ns.xml', record_element := '//catalog/item', maximum_file_size := 10) ORDER BY id;
+----
+1	x
+2	y
+
+query I
+SELECT id FROM read_xml('{TEST_DIR}/rp_deep.xml', record_element := '/root/group/item', maximum_file_size := 10) ORDER BY id;
+----
+1
+
+query I
+SELECT id FROM read_xml('{TEST_DIR}/rp_deep.xml', record_element := '//group/item', maximum_file_size := 10) ORDER BY id;
+----
+1
+2
+
+query I
+SELECT count(*) FROM read_xml('{TEST_DIR}/rp_nested.xml', record_element := '//a/b', maximum_file_size := 10);
+----
+1
+
+# Streaming and DOM agree
+query I
+SELECT count(*) FROM (
+    SELECT * FROM read_xml('{TEST_DIR}/rp_deep.xml', record_element := '//group/item')
+    EXCEPT
+    SELECT * FROM read_xml('{TEST_DIR}/rp_deep.xml', record_element := '//group/item', maximum_file_size := 10));
+----
+0
+
+# An expression SAX cannot stream still needs the file to fit
+statement error
+SELECT * FROM read_xml('{TEST_DIR}/rp_plain.xml', record_element := '/root/item[id=2]', maximum_file_size := 10);
+----
+exceeds maximum size limit
+
+# A record_element that matches nothing raises, naming the root element
+statement error
+SELECT * FROM read_xml('{TEST_DIR}/rp_plain.xml', record_element := '/root/itme');
+----
+read_xml: record_element '/root/itme' matched no element in
+
+statement error
+SELECT * FROM read_xml('{TEST_DIR}/rp_plain.xml', record_element := 'itme');
+----
+read_xml: record_element 'itme' matched no element in
+
+statement error
+SELECT * FROM read_xml('{TEST_DIR}/rp_plain.xml', record_element := '/root/itme', maximum_file_size := 10);
+----
+whose root element is <root>
+
+statement error
+SELECT * FROM read_xml(['{TEST_DIR}/rp_plain.xml', '{TEST_DIR}/rp_deep.xml'], record_element := '/root/itme', union_by_name := true);
+----
+matched no element in the 2 files read for schema inference
+
+# An XPath name test misses elements in a default namespace, and the error says so
+statement error
+SELECT * FROM read_xml('{TEST_DIR}/rp_ns.xml', record_element := '/catalog/item[id=2]');
+----
+whose root element is <catalog xmlns="urn:example:catalog">. In XPath, a name without a prefix matches only elements in no namespace
+
+statement error
+SELECT * FROM read_xml('{TEST_DIR}/rp_ns.xml', record_element := '/catalog/item[id=2]', maximum_file_size := 10);
+----
+exceeds maximum size limit
+
+# A path of element names that misses gets no namespace hint, since it matched by local name
+statement error
+SELECT * FROM read_xml('{TEST_DIR}/rp_ns.xml', record_element := '/catalog/itme');
+----
+whose root element is <catalog xmlns="urn:example:catalog">. To read a file that may have no records
+
+# local-name() under a default namespace still works
+query I
+SELECT count(*) FROM read_xml('{TEST_DIR}/rp_ns.xml', record_element := '/*[local-name()=''catalog'']/*[local-name()=''item'']');
+----
+2
+
+# With columns, inference does not run and a file without records reads as no rows
+query I
+SELECT count(*) FROM read_xml('{TEST_DIR}/rp_plain.xml', record_element := '/root/itme', columns := {'id': 'INTEGER'});
+----
+0
+
+# Records with no fields matched, so the read does not raise
+statement ok
+COPY (SELECT '<root><item/><item/></root>') TO '{TEST_DIR}/rp_empty_records.xml' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\x01');
+
+statement ok
+SELECT * FROM read_xml('{TEST_DIR}/rp_empty_records.xml', record_element := '/root/item');
+
+# A NULL record_element is unset, so the root's children are the records
+query I
+SELECT count(*) FROM read_xml('{TEST_DIR}/rp_plain.xml', record_element := NULL);
+----
+2
+
+# ignore_errors falls back to the opaque column
+query II
+SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM read_xml('{TEST_DIR}/rp_plain.xml', record_element := '/root/itme', ignore_errors := true));
+----
+xml	XML
+
+# A step that is not an element name is not a path
+statement error
+SELECT * FROM read_xml('{TEST_DIR}/rp_plain.xml', record_element := 'root//item', maximum_file_size := 10);
+----
+exceeds maximum size limit

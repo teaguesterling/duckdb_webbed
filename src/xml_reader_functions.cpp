@@ -41,6 +41,11 @@ static bool HasComplexXPath(const std::string &record_element) {
 	if (re.size() >= 2 && re[0] == '/' && re[1] == '/') {
 		re = re.substr(2);
 	}
+	// A path of element names streams too
+	duckdb::RecordPath path;
+	if (duckdb::ParseRecordPath(record_element, path)) {
+		return false;
+	}
 	// Any remaining XPath tokens mean SAX can't handle it
 	return re.find_first_of("/[@]()*:.") != std::string::npos;
 }
@@ -335,7 +340,9 @@ static void MergeInferredColumns(const std::vector<XMLColumnInfo> &inferred_colu
 // for DOM, or invalid XML); throws on any other failure.
 static bool InferFileColumns(FileSystem &fs, const std::string &file_path, const XMLReadFunctionData &bind_data,
                              const XMLSchemaOptions &schema_options, ParseMode mode,
-                             std::vector<XMLColumnInfo> &inferred_columns) {
+                             std::vector<XMLColumnInfo> &inferred_columns, RecordMatchReport &report) {
+	// Only an XML read checks that record_element matched
+	report.matched = mode != ParseMode::XML;
 	auto handle = OpenXMLFile(fs, file_path, bind_data.compression);
 	// A large XML file parses straight from its handle, so its bytes never sit beside the DOM
 	bool parse_from_handle =
@@ -346,7 +353,7 @@ static bool InferFileColumns(FileSystem &fs, const std::string &file_path, const
 	if (!fits) {
 		string().swap(content);
 		if (schema_options.streaming && mode == ParseMode::XML && !HasComplexXPath(schema_options.record_element)) {
-			inferred_columns = SAXStreamReader::InferSchemaFromStream(fs, file_path, schema_options);
+			inferred_columns = SAXStreamReader::InferSchemaFromStream(fs, file_path, schema_options, &report);
 			return true;
 		}
 		if (!bind_data.ignore_errors) {
@@ -379,7 +386,7 @@ static bool InferFileColumns(FileSystem &fs, const std::string &file_path, const
 		inferred_columns = XMLSchemaInference::InferSchemaForMerge(content, schema_options);
 	} else {
 		string().swap(content);
-		inferred_columns = XMLSchemaInference::InferSchemaFromDocument(doc, schema_options);
+		inferred_columns = XMLSchemaInference::InferSchemaFromDocument(doc, schema_options, &report);
 	}
 	return true;
 }
@@ -389,6 +396,7 @@ static bool InferFileColumns(FileSystem &fs, const std::string &file_path, const
 struct FileInferenceResult {
 	bool inferred = false;
 	std::vector<XMLColumnInfo> columns;
+	RecordMatchReport match;
 	std::exception_ptr error;
 	//! The error ends the bind even under ignore_errors (out of memory, or not a DuckDB exception)
 	bool error_is_fatal = false;
@@ -443,7 +451,7 @@ private:
 		auto &result = state.results[file_idx];
 		try {
 			result.inferred = InferFileColumns(state.fs, state.files[file_idx], state.bind_data, state.schema_options,
-			                                   state.mode, result.columns);
+			                                   state.mode, result.columns, result.match);
 			return;
 		} catch (const OutOfMemoryException &) {
 			result.error = std::current_exception();
@@ -512,6 +520,61 @@ static bool ResolveFileInference(const FileInferenceResult &file_result) {
 		return false;
 	}
 	return file_result.inferred;
+}
+
+// Raise when record_element matched no element in any file that was read for inference, so a
+// misspelled name or a namespace mismatch does not read as a file without records. With columns,
+// inference does not run and such a file reads as no rows.
+static void CheckRecordElementMatched(const std::vector<FileInferenceResult> &results,
+                                      const std::vector<std::string> &files, const XMLSchemaOptions &options,
+                                      const char *function_name) {
+	const auto &record_element = options.record_element;
+	if (record_element.empty()) {
+		return;
+	}
+	idx_t inferred = 0;
+	idx_t first = files.size();
+	for (idx_t i = 0; i < results.size(); i++) {
+		if (!results[i].inferred) {
+			continue;
+		}
+		if (results[i].match.matched) {
+			return;
+		}
+		if (inferred++ == 0) {
+			first = i;
+		}
+	}
+	if (inferred == 0) {
+		return;
+	}
+	// The bind turns a bare tag into `//tag`
+	auto shown = record_element;
+	if (StringUtil::StartsWith(shown, "//") && shown.find('/', 2) == std::string::npos) {
+		shown = shown.substr(2);
+	}
+	const auto &report = results[first].match;
+	auto root = "<" + report.root_name +
+	            (report.root_default_namespace.empty() ? "" : " xmlns=\"" + report.root_default_namespace + "\"") + ">";
+	std::string message;
+	if (inferred == 1) {
+		message = StringUtil::Format("%s: record_element '%s' matched no element in \"%s\", whose root element is %s.",
+		                             function_name, shown, files[first], root);
+	} else {
+		message = StringUtil::Format("%s: record_element '%s' matched no element in the %llu files read for schema "
+		                             "inference. The root element of \"%s\" is %s.",
+		                             function_name, shown, inferred, files[first], root);
+	}
+	auto rest = StringUtil::StartsWith(record_element, "//") ? record_element.substr(2) : record_element;
+	RecordPath path;
+	bool by_name = rest.find_first_of("/[@") == std::string::npos || ParseRecordPath(record_element, path);
+	if (!by_name && !report.root_default_namespace.empty()) {
+		message += " In XPath, a name without a prefix matches only elements in no namespace, and these elements are "
+		           "in a default namespace. Write the path as element names only, such as 'root/item', which match "
+		           "by local name, or test local-name(), such as '//*[local-name()=''item'']'.";
+	}
+	message += " To read a file that may have no records, pass the columns parameter.";
+	throw InvalidInputException(message);
 }
 
 // =============================================================================
@@ -699,10 +762,10 @@ unique_ptr<FunctionData> XMLReaderFunctions::ReadDocumentBind(ClientContext &con
 		} else if (kv.first == "root_element") {
 			schema_options.root_element = kv.second.ToString();
 		} else if (kv.first == "record_element") {
-			// XPath or tag name for elements that should be rows
-			std::string record_value = kv.second.ToString();
+			// XPath or tag name for elements that should be rows. NULL leaves it unset.
+			std::string record_value = kv.second.IsNull() ? "" : kv.second.ToString();
 			// Convert simple tag names to XPath
-			if (record_value.find('/') == std::string::npos) {
+			if (!record_value.empty() && record_value.find('/') == std::string::npos) {
 				record_value = "//" + record_value;
 			}
 			schema_options.record_element = record_value;
@@ -875,6 +938,7 @@ unique_ptr<FunctionData> XMLReaderFunctions::ReadDocumentBind(ClientContext &con
 				MergeInferredColumns(file_result.columns, union_schema, union_formats, union_fits_double, column_order,
 				                     schema_options);
 			}
+			CheckRecordElementMatched(file_results, files_to_scan, schema_options, function_name);
 
 			// Convert union schema to return types
 			if (!union_schema.empty()) {
@@ -1569,10 +1633,10 @@ unique_ptr<FunctionData> XMLReaderFunctions::ReadXMLBind(ClientContext &context,
 		} else if (kv.first == "root_element") {
 			schema_options.root_element = kv.second.ToString();
 		} else if (kv.first == "record_element") {
-			// XPath or tag name for elements that should be rows
-			std::string record_value = kv.second.ToString();
+			// XPath or tag name for elements that should be rows. NULL leaves it unset.
+			std::string record_value = kv.second.IsNull() ? "" : kv.second.ToString();
 			// Convert simple tag names to XPath
-			if (record_value.find('/') == std::string::npos) {
+			if (!record_value.empty() && record_value.find('/') == std::string::npos) {
 				record_value = "//" + record_value;
 			}
 			schema_options.record_element = record_value;
@@ -1737,6 +1801,7 @@ unique_ptr<FunctionData> XMLReaderFunctions::ReadXMLBind(ClientContext &context,
 					                     column_order, schema_options);
 				}
 			}
+			CheckRecordElementMatched(file_results, files_to_scan, schema_options, "read_xml");
 
 			// Convert union schema to return types
 			if (!union_schema.empty()) {
@@ -1987,8 +2052,8 @@ unique_ptr<FunctionData> XMLReaderFunctions::ParseDocumentBind(ClientContext &co
 		} else if (kv.first == "root_element") {
 			schema_options.root_element = kv.second.ToString();
 		} else if (kv.first == "record_element") {
-			std::string record_value = kv.second.ToString();
-			if (record_value.find('/') == std::string::npos) {
+			std::string record_value = kv.second.IsNull() ? "" : kv.second.ToString();
+			if (!record_value.empty() && record_value.find('/') == std::string::npos) {
 				record_value = "//" + record_value;
 			}
 			schema_options.record_element = record_value;

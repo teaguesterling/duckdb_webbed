@@ -8,9 +8,28 @@ Output change in ``read_xml``, ``read_html``, ``parse_xml`` and ``parse_html``.
 
 - A file with no element matching ``record_element`` contributes no columns to a
   ``union_by_name`` read. It used to add an all-NULL ``content VARCHAR`` column, which also
-  widened a real ``content`` child to VARCHAR. A read where no file matches binds one
-  ``xml XML`` column (``html HTML`` for HTML) with no rows, as a streamed read already did. It
-  used to bind ``content VARCHAR``.
+  widened a real ``content`` child to VARCHAR. A ``read_html``, ``parse_xml`` or ``parse_html``
+  call where nothing matches binds one ``xml XML`` column (``html HTML`` for HTML) with no
+  rows, as a streamed read already did. It used to bind ``content VARCHAR``. ``read_xml`` raises
+  instead, as the entry below says.
+- A ``record_element`` path of element names (``root/item``, ``/root/item``, ``//parent/item``)
+  matches each step by local name, as a tag name and a ``force_list`` path do (#290). Under a
+  default namespace (``<catalog xmlns="...">``) every such path returned no rows, and only
+  ``local-name()`` at each step matched. A relative path such as ``root/item`` starts at the
+  document, as in XPath, and selects what ``/root/item`` does. It returned no rows. A path
+  selects the outermost matching elements, as a tag name does, so an element nested in a match
+  stays in its column, as in streaming.
+- ``read_xml`` raises an error when ``record_element`` matches no element in any file read for
+  schema inference (#290). The error names the file's root element, and for an XPath expression
+  under a default namespace it explains that an unprefixed name doesn't match there. Such a read
+  used to bind one ``content VARCHAR`` column with no rows, so a misspelled name or a namespace
+  mismatch read as a file without records. For a file that may have no records, such as an empty
+  feed, pass ``columns``, which skips inference and reads the file as no rows.
+
+Fixes
+
+- A file over ``maximum_file_size`` streams a ``record_element`` path of element names through
+  SAX. It used to raise the size error, since only a tag name streamed (#290).
 
 Error changes in the readers. No query results change.
 
