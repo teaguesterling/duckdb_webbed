@@ -29,18 +29,16 @@ static bool NameEquals(const std::string &name, const xmlChar *localname, const 
 	return name == local;
 }
 
-// SAX2 passes each attribute as localname, prefix, URI, value start, value end.
-static bool HasXsiNilTrue(int nb_attributes, const xmlChar **attributes) {
-	for (int i = 0; i < nb_attributes; i++) {
-		const xmlChar **attr = attributes + i * 5;
-		if (!attr[2] || xmlStrEqual(attr[0], BAD_CAST "nil") == 0 ||
-		    xmlStrEqual(attr[2], BAD_CAST XMLSchemaInference::XSI_NAMESPACE_URI) == 0) {
-			continue;
-		}
-		std::string value(reinterpret_cast<const char *>(attr[3]), attr[4] - attr[3]);
-		return XMLSchemaInference::IsXsiNilTrue(value.c_str());
+// Reads xsi:nil from the built element as ApplyXsiNil does, with entities expanded and DTD defaults left out.
+static bool IsXsiNilElement(xmlNodePtr node) {
+	xmlAttrPtr nil_attr = xmlHasNsProp(node, BAD_CAST "nil", BAD_CAST XMLSchemaInference::XSI_NAMESPACE_URI);
+	if (!nil_attr || nil_attr->type != XML_ATTRIBUTE_NODE) {
+		return false;
 	}
-	return false;
+	xmlChar *value = xmlNodeGetContent(reinterpret_cast<xmlNodePtr>(nil_attr));
+	bool is_nil = XMLSchemaInference::IsXsiNilTrue(reinterpret_cast<const char *>(value));
+	xmlFree(value);
+	return is_nil;
 }
 
 static bool IsRecordStart(const XMLRecordStream::State &s, const xmlChar *localname, const xmlChar *prefix) {
@@ -104,13 +102,13 @@ static void StreamStartElement(void *ctx, const xmlChar *localname, const xmlCha
 		           NameEquals(s.root_element, localname, prefix, s.keep_prefix)) {
 			s.root_depth = s.depth;
 		}
-		// The last nb_defaulted attributes come from the DTD, which DOM's xsi:nil check doesn't read
-		if (s.record_depth == 0 && HasXsiNilTrue(nb_attributes - nb_defaulted, attributes)) {
-			s.nil_depth = s.depth;
-		}
 	}
 	xmlSAX2StartElementNs(ctx, localname, prefix, URI, nb_namespaces, namespaces, nb_attributes, nb_defaulted,
 	                      attributes);
+	auto node = static_cast<xmlParserCtxtPtr>(ctx)->node;
+	if (s.record_depth == 0 && s.nil_depth == 0 && node && IsXsiNilElement(node)) {
+		s.nil_depth = s.depth;
+	}
 }
 
 static bool IsBlankText(xmlNodePtr node) {
