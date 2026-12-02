@@ -175,6 +175,25 @@ SELECT count(*) FROM (
 ----
 0
 
+# Neither read selects a record beneath an xsi:nil ancestor, whose children DOM drops
+statement ok
+COPY (SELECT '<root xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><group xsi:nil="true"><item><id>1</id></item></group><group><item><id>2</id></item></group></root>') TO '{TEST_DIR}/rp_nil.xml' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\x01');
+
+query I
+SELECT id FROM read_xml('{TEST_DIR}/rp_nil.xml', record_element := '/root/group/item');
+----
+2
+
+query I
+SELECT id FROM read_xml('{TEST_DIR}/rp_nil.xml', record_element := '/root/group/item', maximum_file_size := 10);
+----
+2
+
+query I
+SELECT id FROM read_xml('{TEST_DIR}/rp_nil.xml', record_element := 'item', maximum_file_size := 10);
+----
+2
+
 # An expression SAX cannot stream still needs the file to fit
 statement error
 SELECT * FROM read_xml('{TEST_DIR}/rp_plain.xml', record_element := '/root/item[id=2]', maximum_file_size := 10);

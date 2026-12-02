@@ -77,6 +77,9 @@ public:
 		int depth = 0;
 		int record_depth = 0;
 		int root_depth = 0;
+		// Depth of the outermost open xsi:nil="true" element outside a record. DOM drops its children, so no
+		// record starts beneath it.
+		int nil_depth = 0;
 		bool root_done = false;
 		bool stopped = false;
 		idx_t records_completed = 0;
