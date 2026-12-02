@@ -811,8 +811,8 @@ bool XMLUtils::IsWellFormedXML(const std::string &xml_str) {
 	return IsValidXML(xml_str);
 }
 
-XMLValidity XMLUtils::CheckXML(const std::string &xml_str) {
-	XMLDocRAII xml_doc(xml_str);
+XMLValidity XMLUtils::CheckXML(const std::string &xml_str, XMLParseFailure *failure, const char *url) {
+	XMLDocRAII xml_doc(xml_str, failure, url);
 	if (xml_doc.IsValid()) {
 		return XMLValidity::Valid;
 	}

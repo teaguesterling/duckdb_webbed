@@ -45,10 +45,6 @@ static bool HasComplexXPath(const std::string &record_element) {
 	return re.find_first_of("/[@]()*:.") != std::string::npos;
 }
 
-// Raise the error used when libxml2 cannot allocate memory while parsing a file. A
-// libxml2 allocation failure is a transient resource condition, not a per-file data
-// quality problem, so callers throw this regardless of ignore_errors and let the
-// per-file catch blocks re-raise OutOfMemoryException so the scan fails loudly.
 // Resolve a datetime_format preset name or format string to a list of format strings
 std::vector<std::string> ResolveDatetimeFormat(const std::string &input) {
 	if (input == "auto") {
@@ -1010,7 +1006,8 @@ void XMLReaderFunctions::ReadDocumentObjectsFunction(ClientContext &context, Tab
 					}
 				} else {
 					// XML mode: strict validation
-					auto validity = XMLUtils::CheckXML(content);
+					XMLParseFailure failure;
+					auto validity = XMLUtils::CheckXML(content, &failure, filename.c_str());
 					if (validity == XMLValidity::ResourceError) {
 						ThrowLibxmlOutOfMemory(filename);
 					}
@@ -1018,9 +1015,6 @@ void XMLReaderFunctions::ReadDocumentObjectsFunction(ClientContext &context, Tab
 						if (bind_data.ignore_errors) {
 							valid = false; // Skip this invalid file
 						} else {
-							XMLParseFailure failure;
-							XMLDocRAII reparsed(content, false, HTMLInputEncoding::DECODED_TEXT, &failure,
-							                    filename.c_str());
 							ThrowXMLParseError(filename, failure);
 						}
 					}
@@ -1457,15 +1451,13 @@ void XMLReaderFunctions::ReadXMLObjectsFunction(ClientContext &context, TableFun
 				// Skip this file (fall through to claim the next)
 			} else {
 				// Validate XML
-				auto validity = XMLUtils::CheckXML(content);
+				XMLParseFailure failure;
+				auto validity = XMLUtils::CheckXML(content, &failure, filename.c_str());
 				if (validity == XMLValidity::ResourceError) {
 					ThrowLibxmlOutOfMemory(filename);
 				}
 				if (validity != XMLValidity::Valid) {
 					if (!bind_data.ignore_errors) {
-						XMLParseFailure failure;
-						XMLDocRAII reparsed(content, false, HTMLInputEncoding::DECODED_TEXT, &failure,
-						                    filename.c_str());
 						ThrowXMLParseError(filename, failure);
 					}
 					// Skip this invalid file

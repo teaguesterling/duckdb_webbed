@@ -311,7 +311,9 @@ public:
 	static bool IsValidXML(const std::string &xml_str);
 	static bool IsWellFormedXML(const std::string &xml_str);
 	// Like IsValidXML but distinguishes an allocation failure from malformed input.
-	static XMLValidity CheckXML(const std::string &xml_str);
+	// A non-null failure records the parse error for ThrowXMLParseError, and url names the input in its report.
+	static XMLValidity CheckXML(const std::string &xml_str, XMLParseFailure *failure = nullptr,
+	                            const char *url = nullptr);
 	static bool ValidateXMLSchema(const std::string &xml_str, const std::string &xsd_schema);
 	// Throw InvalidInputException unless `name` is a usable XML element name. Used to prevent markup
 	// injection through user-controlled names (to_xml's node_name argument and STRUCT field names),

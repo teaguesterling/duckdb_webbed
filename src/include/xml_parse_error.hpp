@@ -31,7 +31,8 @@ struct XMLParseFailure {
 // XML_ERR_FATAL error and never throws.
 void XMLCaptureFirstError(void *failure, const xmlError *error);
 
-// Throw OutOfMemoryException for a parse libxml2 could not allocate memory for.
+// Throw OutOfMemoryException for a parse libxml2 could not allocate memory for. Callers throw it regardless of
+// ignore_errors, since running out of memory says nothing about the input. An empty file_path means string input.
 [[noreturn]] void ThrowLibxmlOutOfMemory(const std::string &file_path);
 
 // Throw InvalidInputException for a failed parse, or OutOfMemoryException when libxml2 ran out of memory. An empty file

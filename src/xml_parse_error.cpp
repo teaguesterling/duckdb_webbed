@@ -29,11 +29,15 @@ static void AppendFormatted(void *data, const char *msg, ...) {
 	va_copy(measure, args);
 	int size = vsnprintf(nullptr, 0, msg, measure);
 	va_end(measure);
-	if (size > 0) {
-		auto start = out.size();
-		out.resize(start + static_cast<size_t>(size) + 1);
-		vsnprintf(&out[start], static_cast<size_t>(size) + 1, msg, args);
-		out.resize(start + static_cast<size_t>(size));
+	// libxml2 calls this from C, so an allocation failure must not unwind through it.
+	try {
+		if (size > 0) {
+			auto start = out.size();
+			out.resize(start + static_cast<size_t>(size) + 1);
+			vsnprintf(&out[start], static_cast<size_t>(size) + 1, msg, args);
+			out.resize(start + static_cast<size_t>(size));
+		}
+	} catch (...) {
 	}
 	va_end(args);
 }
@@ -92,6 +96,10 @@ static std::string TrimTrailingNewlines(std::string text) {
 }
 
 void ThrowLibxmlOutOfMemory(const std::string &file_path) {
+	if (file_path.empty()) {
+		throw OutOfMemoryException("Failed to parse XML input: libxml2 could not allocate memory (the system may be "
+		                           "under memory pressure)");
+	}
 	throw OutOfMemoryException(
 	    "Failed to parse file \"%s\": libxml2 could not allocate memory (the system may be under memory pressure)",
 	    file_path);
