@@ -1018,7 +1018,7 @@ DUCKDB_TAG=v2.0.0-alpha46057 make set_duckdb_tag
 ```
 
 **Requirements:**
-- DuckDB v2.0 (the `duckdb` submodule pins the community registry's default commit). Binaries are also built for DuckDB v1.5.6.
+- DuckDB v2.0 (the `duckdb` submodule pins the community registry's default commit).
 - libxml2 (managed via vcpkg)
 - C++17 compiler
 

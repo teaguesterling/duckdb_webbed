@@ -16,7 +16,7 @@ That's it! The extension is now ready to use.
 Requirements
 ------------
 
-- DuckDB v2.0, or DuckDB v1.5.6
+- DuckDB v2.0. On DuckDB v1.5.6 the community registry serves webbed v2.14.0, the last release tested there.
 - No additional dependencies required (libxml2 is bundled)
 
 Verifying Installation
