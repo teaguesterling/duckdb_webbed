@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<catalog>
+  <item id="i1" kind="book">
+    <id>1</id>
+    <name>Alpha</name>
+    <price>10.5</price>
+    <dims><w>3</w><h>4</h></dims>
+    <tag>red</tag>
+    <tag>blue</tag>
+    <note>first</note>
+  </item>
+  <item id="i2" kind="tool">
+    <id>2</id>
+    <name>Beta</name>
+    <price>2.25</price>
+    <dims><w>5</w><h>6</h></dims>
+    <tag>green</tag>
+    <tag>red</tag>
+  </item>
+  <item kind="book">
+    <id>3</id>
+    <name>Gamma</name>
+    <dims><w>7</w><h>8</h></dims>
+    <tag>blue</tag>
+    <tag>blue</tag>
+    <note>third</note>
+  </item>
+  <item id="i4">
+    <id>4</id>
+    <price>99.0</price>
+    <tag>red</tag>
+    <tag>green</tag>
+  </item>
+</catalog>
