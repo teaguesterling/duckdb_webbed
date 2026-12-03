@@ -273,13 +273,16 @@ public:
 	                      const XMLSchemaOptions &options = XMLSchemaOptions {},
 	                      const std::vector<std::string> &column_datetime_formats = {});
 
-	// Write one record into row of out starting at column col, returning the column after the last one written
+	// Write one record into row of out starting at column col, returning the column after the last one written.
+	// With a projection, out column col + k holds schema column (*projection)[k]; an INVALID_INDEX entry is
+	// left for the caller to fill. Attribute names still resolve against the whole schema.
 	static idx_t WriteRecord(xmlNodePtr record, const std::vector<XMLColumnInfo> &schema, int remaining_depth,
-	                         const XMLSchemaOptions &options, DataChunk &out, idx_t col, idx_t row);
+	                         const XMLSchemaOptions &options, DataChunk &out, idx_t col, idx_t row,
+	                         const std::vector<idx_t> *projection = nullptr);
 	static idx_t WriteRecordWithSchema(xmlNodePtr record, const std::vector<std::string> &column_names,
 	                                   const std::vector<LogicalType> &column_types, const XMLSchemaOptions &options,
 	                                   const std::vector<std::string> &column_datetime_formats, DataChunk &out,
-	                                   idx_t col, idx_t row);
+	                                   idx_t col, idx_t row, const std::vector<idx_t> *projection = nullptr);
 
 	// Identify record elements in a parsed document
 	static std::vector<xmlNodePtr> IdentifyRecordElements(XMLDocRAII &doc, xmlNodePtr root,

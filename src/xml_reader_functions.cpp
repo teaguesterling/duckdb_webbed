@@ -672,6 +672,19 @@ unique_ptr<GlobalTableFunctionState> XMLReaderFunctions::ReadDocumentInit(Client
 	// Shared work list only; per-file cursor state lives in each worker's local state.
 	result->files = bind_data.files;
 
+	// Map each projected column to its extraction column. Bind puts filename first in the output schema only.
+	const idx_t data_offset = bind_data.include_filename ? 1 : 0;
+	const idx_t data_columns =
+	    bind_data.has_explicit_schema ? bind_data.column_names.size() : bind_data.inferred_schema.size();
+	for (idx_t i = 0; i < input.column_ids.size(); i++) {
+		const auto column_id = input.column_ids[i];
+		if (bind_data.include_filename && column_id == 0) {
+			result->filename_column = i;
+		}
+		const bool is_data = column_id >= data_offset && column_id - data_offset < data_columns;
+		result->projection.push_back(is_data ? column_id - data_offset : DConstants::INVALID_INDEX);
+	}
+
 	return std::move(result);
 }
 
@@ -690,6 +703,15 @@ OperatorPartitionData XMLReaderFunctions::ReadDocumentGetPartitionData(ClientCon
 	// chunk_counter has already advanced past the chunk being tagged.
 	FileBatchIndex::Validate(lstate.file_index, lstate.chunk_counter - 1, lstate.current_filename);
 	return OperatorPartitionData(lstate.last_batch_index);
+}
+
+// The empty column lets a query that reads no column, such as count(*), project nothing, so the scan
+// extracts no field (#291). Without it DuckDB projects the first column.
+static virtual_column_map_t ReadDocumentGetVirtualColumns(ClientContext &context,
+                                                          optional_ptr<FunctionData> bind_data) {
+	virtual_column_map_t result;
+	result.insert(make_pair(COLUMN_IDENTIFIER_EMPTY, TableColumn("", LogicalType::BOOLEAN)));
+	return result;
 }
 
 unique_ptr<FunctionData> XMLReaderFunctions::ReadDocumentBind(ClientContext &context, TableFunctionBindInput &input,
@@ -1236,20 +1258,27 @@ void XMLReaderFunctions::ReadDocumentFunction(ClientContext &context, TableFunct
 				}
 			}
 
-			// Columns the record does not provide are NULL so no vector slot is left uninitialized
-			// (e.g. fallback schemas where extraction yields fewer values).
+			// Only the projected columns are written (#291). Columns the record does not provide are NULL so
+			// no vector slot is left uninitialized (e.g. fallback schemas where extraction yields fewer values).
 			auto write_record = [&](xmlNodePtr record, DataChunk &chunk, idx_t row) {
-				idx_t col = 0;
-				if (bind_data.include_filename) {
-					chunk.data[col++].SetValue(row, Value(filename));
-				}
+				idx_t col;
 				if (bind_data.has_explicit_schema) {
-					col = XMLSchemaInference::WriteRecordWithSchema(record, bind_data.column_names,
-					                                                bind_data.column_types, schema_options,
-					                                                bind_data.column_datetime_formats, chunk, col, row);
+					col = XMLSchemaInference::WriteRecordWithSchema(
+					    record, bind_data.column_names, bind_data.column_types, schema_options,
+					    bind_data.column_datetime_formats, chunk, 0, row, &gstate.projection);
 				} else {
 					col = XMLSchemaInference::WriteRecord(record, bind_data.inferred_schema, lstate.remaining_depth,
-					                                      schema_options, chunk, col, row);
+					                                      schema_options, chunk, 0, row, &gstate.projection);
+				}
+				for (idx_t i = 0; i < col; i++) {
+					if (gstate.projection[i] != DConstants::INVALID_INDEX) {
+						continue;
+					}
+					if (i == gstate.filename_column) {
+						chunk.data[i].SetValue(row, Value(filename));
+					} else {
+						FlatVector::SetNull(chunk.data[i], row, true);
+					}
 				}
 				for (; col < chunk.ColumnCount(); col++) {
 					FlatVector::SetNull(chunk.data[col], row, true);
@@ -1864,7 +1893,7 @@ unique_ptr<FunctionData> XMLReaderFunctions::ReadXMLBind(ClientContext &context,
 
 unique_ptr<GlobalTableFunctionState> XMLReaderFunctions::ReadXMLInit(ClientContext &context,
                                                                      TableFunctionInitInput &input) {
-	return ReadXMLObjectsInit(context, input);
+	return ReadDocumentInit(context, input);
 }
 
 void XMLReaderFunctions::ReadXMLFunction(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
@@ -2440,6 +2469,8 @@ void XMLReaderFunctions::Register(ExtensionLoader &loader) {
 	                                       });
 	read_xml_single.init_local = ReadDocumentInitLocal;
 	read_xml_single.get_partition_data = ReadDocumentGetPartitionData;
+	read_xml_single.projection_pushdown = true;
+	read_xml_single.get_virtual_columns = ReadDocumentGetVirtualColumns;
 	read_xml_set.AddFunction(read_xml_single);
 
 	// Variant 2: Array of strings parameter
@@ -2483,6 +2514,8 @@ void XMLReaderFunctions::Register(ExtensionLoader &loader) {
 	                                      });
 	read_xml_array.init_local = ReadDocumentInitLocal;
 	read_xml_array.get_partition_data = ReadDocumentGetPartitionData;
+	read_xml_array.projection_pushdown = true;
+	read_xml_array.get_virtual_columns = ReadDocumentGetVirtualColumns;
 	read_xml_set.AddFunction(read_xml_array);
 
 	{
@@ -2540,6 +2573,8 @@ void XMLReaderFunctions::Register(ExtensionLoader &loader) {
 	                                        });
 	read_html_single.init_local = ReadDocumentInitLocal;
 	read_html_single.get_partition_data = ReadDocumentGetPartitionData;
+	read_html_single.projection_pushdown = true;
+	read_html_single.get_virtual_columns = ReadDocumentGetVirtualColumns;
 	read_html_set.AddFunction(read_html_single);
 
 	// Variant 2: Array of strings parameter
@@ -2582,6 +2617,8 @@ void XMLReaderFunctions::Register(ExtensionLoader &loader) {
 	                                       });
 	read_html_array.init_local = ReadDocumentInitLocal;
 	read_html_array.get_partition_data = ReadDocumentGetPartitionData;
+	read_html_array.projection_pushdown = true;
+	read_html_array.get_virtual_columns = ReadDocumentGetVirtualColumns;
 	read_html_set.AddFunction(read_html_array);
 
 	{

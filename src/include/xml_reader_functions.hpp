@@ -148,6 +148,11 @@ struct XMLReadFunctionData : public TableFunctionData {
 struct XMLReadGlobalState : public GlobalTableFunctionState {
 	vector<string> files;
 
+	// Projection pushdown (#291): for each output column, the index of the extraction column it
+	// holds, or INVALID_INDEX when it holds no extraction column (filename, or a virtual column).
+	vector<idx_t> projection;
+	idx_t filename_column = DConstants::INVALID_INDEX; // output column of filename, if projected
+
 	idx_t MaxThreads() const override {
 		// One worker per file; a single-file read stays single-threaded (behaviour unchanged,
 		// including the 2-4 GiB whole-document path). DuckDB caps this to the available threads.
