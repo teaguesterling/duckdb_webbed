@@ -337,7 +337,7 @@ struct ThreadParserContext {
 static thread_local ThreadParserContext thread_parser_context(true);
 static thread_local ThreadParserContext thread_check_context(false);
 
-XMLDocRAII::XMLDocRAII(const std::string &xml_str) {
+XMLDocRAII::XMLDocRAII(const std::string &xml_str, XMLParseFailure *failure, const char *url) {
 	// Parse the XML with options to suppress error messages (thread-safe, per-operation config)
 	// XML_PARSE_NOERROR: suppress error reports to stderr
 	// XML_PARSE_NOWARNING: suppress warning reports to stderr
@@ -350,10 +350,23 @@ XMLDocRAII::XMLDocRAII(const std::string &xml_str) {
 	xmlParserCtxtPtr parser_ctx = thread_parser_context.Acquire();
 	if (parser_ctx) {
 		XMLInMemoryReader reader {xml_str.data(), xml_str.size(), 0};
-		doc = xmlCtxtReadIO(parser_ctx, XMLInMemoryReaderRead, XMLInMemoryReaderClose, &reader, nullptr, nullptr,
-		                    XML_PARSE_NOERROR | XML_PARSE_NOWARNING | XML_PARSE_NONET);
+		int options = XML_PARSE_NOWARNING | XML_PARSE_NONET;
+		if (failure) {
+			xmlCtxtSetErrorHandler(parser_ctx, XMLCaptureFirstError, failure);
+			// xmlCtxtReadIO can only add NOERROR, which an earlier parse on this reused context may have set.
+			xmlCtxtSetOptions(parser_ctx, options);
+		} else {
+			options |= XML_PARSE_NOERROR;
+		}
+		doc = xmlCtxtReadIO(parser_ctx, XMLInMemoryReaderRead, XMLInMemoryReaderClose, &reader, url, nullptr, options);
 
 		// Check if parsing failed (NULL doc means fatal error)
+		if (failure) {
+			if (!doc) {
+				failure->CaptureLastError(parser_ctx);
+			}
+			xmlCtxtSetErrorHandler(parser_ctx, nullptr, nullptr);
+		}
 		if (!doc) {
 			// Capture whether the failure was an allocation failure rather than malformed input.
 			const xmlError *last_error = xmlCtxtGetLastError(parser_ctx);
@@ -371,18 +384,20 @@ XMLDocRAII::XMLDocRAII(const std::string &xml_str) {
 	xpath_ctx = NewDocumentXPathContext(doc);
 }
 
-XMLDocRAII::XMLDocRAII(const std::string &content, bool is_html, HTMLInputEncoding html_input) {
+XMLDocRAII::XMLDocRAII(const std::string &content, bool is_html, HTMLInputEncoding html_input, XMLParseFailure *failure,
+                       const char *url) {
 	if (is_html) {
 		doc = XMLUtils::ParseHTMLDocument(content.data(), content.size(), html_input).release();
 		xpath_ctx = NewDocumentXPathContext(doc);
 		return;
 	}
 	XMLInMemoryReader reader {content.data(), content.size(), 0};
-	Parse(XMLInMemoryReaderRead, &reader, false, std::string());
+	Parse(XMLInMemoryReaderRead, &reader, false, std::string(), failure, url);
 }
 
-XMLDocRAII::XMLDocRAII(xmlInputReadCallback read, void *context, bool is_html, const std::string &html_encoding) {
-	Parse(read, context, is_html, html_encoding);
+XMLDocRAII::XMLDocRAII(xmlInputReadCallback read, void *context, bool is_html, const std::string &html_encoding,
+                       XMLParseFailure *failure, const char *url) {
+	Parse(read, context, is_html, html_encoding, failure, url);
 }
 
 struct HTMLParserCtxtDeleter {
@@ -626,7 +641,8 @@ std::string XMLUtils::DeclaredHTMLEncoding(const char *head, idx_t head_size) {
 	return FindMetaCharset(head, head_size);
 }
 
-void XMLDocRAII::Parse(xmlInputReadCallback read, void *context, bool is_html, const std::string &html_encoding) {
+void XMLDocRAII::Parse(xmlInputReadCallback read, void *context, bool is_html, const std::string &html_encoding,
+                       XMLParseFailure *failure, const char *url) {
 	XMLUtils::EnsureSecureParsing();
 
 	if (is_html) {
@@ -636,9 +652,17 @@ void XMLDocRAII::Parse(xmlInputReadCallback read, void *context, bool is_html, c
 		// Do NOT use RECOVER flag to maintain strict XML parsing behavior
 		xmlParserCtxtPtr parser_ctx = xmlNewParserCtxt();
 		if (parser_ctx) {
-			doc = xmlCtxtReadIO(parser_ctx, read, XMLInMemoryReaderClose, context, nullptr, nullptr,
-			                    XML_PARSE_NOERROR | XML_PARSE_NOWARNING | XML_PARSE_NONET);
+			int options = XML_PARSE_NOWARNING | XML_PARSE_NONET;
+			if (failure) {
+				xmlCtxtSetErrorHandler(parser_ctx, XMLCaptureFirstError, failure);
+			} else {
+				options |= XML_PARSE_NOERROR;
+			}
+			doc = xmlCtxtReadIO(parser_ctx, read, XMLInMemoryReaderClose, context, url, nullptr, options);
 			if (!doc) {
+				if (failure) {
+					failure->CaptureLastError(parser_ctx);
+				}
 				// Distinguish an allocation failure from malformed input before freeing
 				// the context (the error object is owned by the parser context).
 				const xmlError *last_error = xmlCtxtGetLastError(parser_ctx);
@@ -787,8 +811,8 @@ bool XMLUtils::IsWellFormedXML(const std::string &xml_str) {
 	return IsValidXML(xml_str);
 }
 
-XMLValidity XMLUtils::CheckXML(const std::string &xml_str) {
-	XMLDocRAII xml_doc(xml_str);
+XMLValidity XMLUtils::CheckXML(const std::string &xml_str, XMLParseFailure *failure, const char *url) {
+	XMLDocRAII xml_doc(xml_str, failure, url);
 	if (xml_doc.IsValid()) {
 		return XMLValidity::Valid;
 	}

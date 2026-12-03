@@ -51,24 +51,24 @@ FROM read_xml('__TEST_DIR__/pinf_*.xml', record_element := 'row', streaming := f
 statement error
 DESCRIBE SELECT * FROM read_xml(['__TEST_DIR__/pinf_10.xml', 'test/invalid/invalid.xml', '__TEST_DIR__/pinf_11.xml', 'test/invalid/trailing_garbage.xml'], streaming := false, union_by_name := true);
 ----
-File test/invalid/invalid.xml contains invalid XML
+Invalid XML in 'test/invalid/invalid.xml'
 
 statement error
 DESCRIBE SELECT * FROM read_xml(['__TEST_DIR__/pinf_10.xml', 'test/invalid/trailing_garbage.xml', '__TEST_DIR__/pinf_11.xml', 'test/invalid/invalid.xml'], streaming := false, union_by_name := true);
 ----
-File test/invalid/trailing_garbage.xml contains invalid XML
+Invalid XML in 'test/invalid/trailing_garbage.xml'
 
 # A failing first file stops the bind before any later file can contribute.
 statement error
 DESCRIBE SELECT * FROM read_xml(['test/invalid/trailing_garbage.xml', '__TEST_DIR__/pinf_*.xml'], streaming := false, union_by_name := true);
 ----
-File test/invalid/trailing_garbage.xml contains invalid XML
+Invalid XML in 'test/invalid/trailing_garbage.xml'
 
 # A failing last file still fails the bind after every earlier file inferred.
 statement error
 DESCRIBE SELECT * FROM read_xml(['__TEST_DIR__/pinf_*.xml', 'test/invalid/invalid.xml'], streaming := false, union_by_name := true);
 ----
-File test/invalid/invalid.xml contains invalid XML
+Invalid XML in 'test/invalid/invalid.xml'
 
 # ignore_errors skips the failing files and merges the rest in order.
 query I
@@ -119,17 +119,17 @@ FROM read_xml('__TEST_DIR__/pinf_*.xml', record_element := 'row', streaming := t
 statement error
 DESCRIBE SELECT * FROM read_xml(['__TEST_DIR__/pinf_10.xml', 'test/invalid/invalid.xml', '__TEST_DIR__/pinf_11.xml', 'test/invalid/trailing_garbage.xml'], record_element := 'row', streaming := true, maximum_file_size := 1, union_by_name := true);
 ----
-SAX parsing error in file 'test/invalid/invalid.xml'
+Invalid XML in 'test/invalid/invalid.xml'
 
 statement error
 DESCRIBE SELECT * FROM read_xml(['__TEST_DIR__/pinf_10.xml', 'test/invalid/trailing_garbage.xml', '__TEST_DIR__/pinf_11.xml', 'test/invalid/invalid.xml'], record_element := 'row', streaming := true, maximum_file_size := 1, union_by_name := true);
 ----
-SAX parsing error in file 'test/invalid/trailing_garbage.xml'
+Invalid XML in 'test/invalid/trailing_garbage.xml'
 
 statement error
 DESCRIBE SELECT * FROM read_xml(['__TEST_DIR__/pinf_*.xml', 'test/invalid/invalid.xml'], record_element := 'row', streaming := true, maximum_file_size := 1, union_by_name := true);
 ----
-SAX parsing error in file 'test/invalid/invalid.xml'
+Invalid XML in 'test/invalid/invalid.xml'
 
 query I
 SELECT string_agg(column_name, ',')
@@ -170,7 +170,7 @@ s	STRUCT(k INTEGER, extra VARCHAR)
 statement error
 DESCRIBE SELECT * FROM read_xml(['__TEST_DIR__/pinf_10.xml', 'test/invalid/trailing_garbage.xml', '__TEST_DIR__/pinf_11.xml', 'test/invalid/invalid.xml'], streaming := false, union_by_name := true);
 ----
-File test/invalid/trailing_garbage.xml contains invalid XML
+Invalid XML in 'test/invalid/trailing_garbage.xml'
 
 query I
 SELECT string_agg(column_name, ',')

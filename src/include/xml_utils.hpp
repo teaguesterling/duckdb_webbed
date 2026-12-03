@@ -1,6 +1,7 @@
 #pragma once
 
 #include "duckdb.hpp"
+#include "xml_parse_error.hpp"
 #include <libxml/parser.h>
 #include <libxml/xpath.h>
 #include <libxml/xmlschemas.h>
@@ -65,12 +66,14 @@ struct XMLDocRAII {
 	explicit XMLDocRAII(xmlDocPtr adopted);
 	// Parses with this thread's reused parser context and shares its dictionary, so the document must be freed on
 	// this thread. Keep it function-local. Scan state that outlives a task uses the is_html overload.
-	explicit XMLDocRAII(const std::string &xml_str);
+	// A non-null failure records the first parse error for ThrowXMLParseError, and url names the input in its report.
+	explicit XMLDocRAII(const std::string &xml_str, XMLParseFailure *failure = nullptr, const char *url = nullptr);
 	// An HTML parse throws InvalidInputException past a libxml2 resource limit, such as LIBXML_MAX_TREE_DEPTH.
-	XMLDocRAII(const std::string &content, bool is_html,
-	           HTMLInputEncoding html_input = HTMLInputEncoding::DECODED_TEXT);
+	XMLDocRAII(const std::string &content, bool is_html, HTMLInputEncoding html_input = HTMLInputEncoding::DECODED_TEXT,
+	           XMLParseFailure *failure = nullptr, const char *url = nullptr);
 	// Parse input pulled through a libxml2 read callback. HTML input is decoded as `html_encoding`.
-	XMLDocRAII(xmlInputReadCallback read, void *context, bool is_html, const std::string &html_encoding = "UTF-8");
+	XMLDocRAII(xmlInputReadCallback read, void *context, bool is_html, const std::string &html_encoding = "UTF-8",
+	           XMLParseFailure *failure = nullptr, const char *url = nullptr);
 	~XMLDocRAII();
 
 	// Delete copy operations for safety
@@ -97,7 +100,8 @@ struct XMLDocRAII {
 	case_insensitive_map_t<string> GetDeclaredNamespaces() const;
 
 private:
-	void Parse(xmlInputReadCallback read, void *context, bool is_html, const std::string &html_encoding);
+	void Parse(xmlInputReadCallback read, void *context, bool is_html, const std::string &html_encoding,
+	           XMLParseFailure *failure = nullptr, const char *url = nullptr);
 };
 
 // Custom deleters for libxml2 resources to use with DuckDB's smart pointers
@@ -307,7 +311,9 @@ public:
 	static bool IsValidXML(const std::string &xml_str);
 	static bool IsWellFormedXML(const std::string &xml_str);
 	// Like IsValidXML but distinguishes an allocation failure from malformed input.
-	static XMLValidity CheckXML(const std::string &xml_str);
+	// A non-null failure records the parse error for ThrowXMLParseError, and url names the input in its report.
+	static XMLValidity CheckXML(const std::string &xml_str, XMLParseFailure *failure = nullptr,
+	                            const char *url = nullptr);
 	static bool ValidateXMLSchema(const std::string &xml_str, const std::string &xsd_schema);
 	// Throw InvalidInputException unless `name` is a usable XML element name. Used to prevent markup
 	// injection through user-controlled names (to_xml's node_name argument and STRUCT field names),

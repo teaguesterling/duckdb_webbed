@@ -263,7 +263,9 @@ XMLRecordStream::XMLRecordStream(std::unique_ptr<FileHandle> file_p, const std::
 	ctxt->_private = &state;
 	// XML_PARSE_HUGE lifts libxml2's default limits on text-node size and depth, which a large
 	// streamed file would exceed.
-	xmlCtxtUseOptions(ctxt, XML_PARSE_NOERROR | XML_PARSE_NOWARNING | XML_PARSE_NONET | XML_PARSE_HUGE);
+	xmlCtxtUseOptions(ctxt, XML_PARSE_NOWARNING | XML_PARSE_NONET | XML_PARSE_HUGE);
+	// Errors go to this handler rather than stderr.
+	xmlCtxtSetErrorHandler(ctxt, XMLCaptureFirstError, &failure);
 }
 
 XMLRecordStream::~XMLRecordStream() {
@@ -306,7 +308,7 @@ bool XMLRecordStream::ParseChunk() {
 		return false;
 	}
 	if (result != 0) {
-		throw IOException("SAX parsing error in file '%s': %s", filename, DescribeParseError(ctxt));
+		ThrowParseError();
 	}
 	finished = terminate;
 	return !finished;
@@ -369,38 +371,21 @@ xmlDocPtr XMLRecordStream::TakeDocument() {
 	return doc;
 }
 
-std::string XMLRecordStream::DescribeParseError(xmlParserCtxtPtr ctx) {
-	if (!ctx) {
-		return "SAX parser context was null";
+// libxml2 stops the SAX callbacks at a fatal error, so the record state still describes where it happened.
+void XMLRecordStream::ThrowParseError() {
+	failure.CaptureLastError(ctxt);
+	if (state.record_depth == 0) {
+		ThrowXMLParseError(filename, failure);
 	}
-	std::string msg;
-	const xmlError *err = xmlCtxtGetLastError(ctx);
-	if (err && err->message) {
-		msg.assign(err->message);
-		// libxml2 error messages carry a trailing newline; trim it.
-		while (!msg.empty() && (msg.back() == '\n' || msg.back() == '\r')) {
-			msg.pop_back();
+	std::string tag = state.root_is_record ? std::string() : state.record_tag;
+	if (tag.empty() && StringUtil::StartsWith(failure.element_path, "/") &&
+	    !StringUtil::StartsWith(failure.element_path, "//")) {
+		auto names = StringUtil::Split(failure.element_path.substr(1), '/');
+		if (idx_t(state.record_depth) <= names.size()) {
+			tag = names[state.record_depth - 1];
 		}
-		// domain/code/level pin down WHICH libxml2 check fired (e.g. a size/limit
-		// guard vs. a well-formedness error) when the human message is terse.
-		msg += " (libxml2 domain=" + std::to_string(err->domain) + " code=" + std::to_string(err->code) +
-		       " level=" + std::to_string(static_cast<int>(err->level));
-		if (err->line > 0) {
-			msg += " line=" + std::to_string(err->line);
-		}
-		msg += ")";
-	} else {
-		msg = "libxml2 reported a parse failure with no detail — the input may exceed a built-in libxml2 limit "
-		      "(element depth, text-node size, etc.) that XML_PARSE_HUGE relaxes";
 	}
-	// Byte offset consumed so far: a value near a 2GiB/4GiB boundary points at a
-	// 32-bit limit; a small/specific offset points at a structural (format) issue
-	// in a particular record rather than scale.
-	long consumed = xmlByteConsumed(ctx);
-	if (consumed >= 0) {
-		msg += "; parsed ~" + std::to_string(consumed) + " bytes before failing";
-	}
-	return msg;
+	ThrowXMLParseError(filename, failure, optional_idx(state.records_completed + 1), tag);
 }
 
 std::vector<XMLColumnInfo> SAXStreamReader::InferSchemaFromStream(FileSystem &fs, const std::string &filename,

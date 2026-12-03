@@ -45,16 +45,6 @@ static bool HasComplexXPath(const std::string &record_element) {
 	return re.find_first_of("/[@]()*:.") != std::string::npos;
 }
 
-// Raise the error used when libxml2 cannot allocate memory while parsing a file. A
-// libxml2 allocation failure is a transient resource condition, not a per-file data
-// quality problem, so callers throw this regardless of ignore_errors and let the
-// per-file catch blocks re-raise OutOfMemoryException so the scan fails loudly.
-[[noreturn]] static void ThrowLibxmlOutOfMemory(const std::string &file_path) {
-	throw duckdb::OutOfMemoryException(
-	    "Failed to parse file \"%s\": libxml2 could not allocate memory (the system may be under memory pressure)",
-	    file_path);
-}
-
 // Resolve a datetime_format preset name or format string to a list of format strings
 std::vector<std::string> ResolveDatetimeFormat(const std::string &input) {
 	if (input == "auto") {
@@ -373,13 +363,15 @@ static bool InferFileColumns(FileSystem &fs, const std::string &file_path, const
 	}
 	// One parse serves both the validity check (CheckXML parses identically) and inference,
 	// instead of parsing the file twice at bind.
-	XMLDocRAII doc = parse_from_handle ? ParseXMLFile(*handle, false) : XMLDocRAII(content);
+	XMLParseFailure failure;
+	XMLDocRAII doc =
+	    parse_from_handle ? ParseXMLFile(*handle, false, &failure) : XMLDocRAII(content, &failure, file_path.c_str());
 	if (!doc.IsValid()) {
 		if (doc.HadResourceError()) {
 			ThrowLibxmlOutOfMemory(file_path);
 		}
 		if (!bind_data.ignore_errors) {
-			throw InvalidInputException("File %s contains invalid XML", file_path);
+			ThrowXMLParseError(file_path, failure);
 		}
 		return false;
 	}
@@ -1014,7 +1006,8 @@ void XMLReaderFunctions::ReadDocumentObjectsFunction(ClientContext &context, Tab
 					}
 				} else {
 					// XML mode: strict validation
-					auto validity = XMLUtils::CheckXML(content);
+					XMLParseFailure failure;
+					auto validity = XMLUtils::CheckXML(content, &failure, filename.c_str());
 					if (validity == XMLValidity::ResourceError) {
 						ThrowLibxmlOutOfMemory(filename);
 					}
@@ -1022,7 +1015,7 @@ void XMLReaderFunctions::ReadDocumentObjectsFunction(ClientContext &context, Tab
 						if (bind_data.ignore_errors) {
 							valid = false; // Skip this invalid file
 						} else {
-							throw InvalidInputException("File %s contains invalid XML", filename);
+							ThrowXMLParseError(filename, failure);
 						}
 					}
 				}
@@ -1134,9 +1127,10 @@ void XMLReaderFunctions::ReadDocumentFunction(ClientContext &context, TableFunct
 				} else {
 					// This single parse is also the validity check: a separate pre-validation
 					// pass would parse the document twice and could not see why a parse failed.
-					lstate.current_doc = parse_from_handle
-					                         ? ParseXMLFile(*file_handle, is_html)
-					                         : XMLDocRAII(content, is_html, HTMLInputEncoding::FILE_BYTES);
+					XMLParseFailure failure;
+					lstate.current_doc = parse_from_handle ? ParseXMLFile(*file_handle, is_html, &failure)
+					                                       : XMLDocRAII(content, is_html, HTMLInputEncoding::FILE_BYTES,
+					                                                    &failure, filename.c_str());
 
 					if (!lstate.current_doc.IsValid()) {
 						if (lstate.current_doc.HadResourceError()) {
@@ -1150,7 +1144,7 @@ void XMLReaderFunctions::ReadDocumentFunction(ClientContext &context, TableFunct
 						if (is_html) {
 							throw InvalidInputException("Failed to parse file %s", filename);
 						}
-						throw InvalidInputException("File %s contains invalid XML", filename);
+						ThrowXMLParseError(filename, failure);
 					}
 
 					XMLSchemaInference::ApplyXsiNil(lstate.current_doc.doc);
@@ -1457,13 +1451,14 @@ void XMLReaderFunctions::ReadXMLObjectsFunction(ClientContext &context, TableFun
 				// Skip this file (fall through to claim the next)
 			} else {
 				// Validate XML
-				auto validity = XMLUtils::CheckXML(content);
+				XMLParseFailure failure;
+				auto validity = XMLUtils::CheckXML(content, &failure, filename.c_str());
 				if (validity == XMLValidity::ResourceError) {
 					ThrowLibxmlOutOfMemory(filename);
 				}
 				if (validity != XMLValidity::Valid) {
 					if (!bind_data.ignore_errors) {
-						throw InvalidInputException("File %s contains invalid XML", filename);
+						ThrowXMLParseError(filename, failure);
 					}
 					// Skip this invalid file
 				} else {
@@ -1951,7 +1946,9 @@ void XMLReaderFunctions::ParseDocumentObjectsFunction(ClientContext &context, Ta
 				CompatSetOutputCardinality(output, 0);
 				return;
 			}
-			throw InvalidInputException("Input contains invalid XML");
+			XMLParseFailure failure;
+			XMLDocRAII reparsed(content, false, HTMLInputEncoding::DECODED_TEXT, &failure);
+			ThrowXMLParseError(string(), failure);
 		}
 	}
 
@@ -2122,7 +2119,9 @@ unique_ptr<FunctionData> XMLReaderFunctions::ParseDocumentBind(ClientContext &co
 	bool malformed_xml = false;
 	if (mode == ParseMode::XML && !XMLUtils::IsValidXML(result->xml_content)) {
 		if (!result->ignore_errors) {
-			throw InvalidInputException("Input contains invalid XML");
+			XMLParseFailure failure;
+			XMLDocRAII reparsed(result->xml_content, false, HTMLInputEncoding::DECODED_TEXT, &failure);
+			ThrowXMLParseError(string(), failure);
 		}
 		malformed_xml = true;
 	}

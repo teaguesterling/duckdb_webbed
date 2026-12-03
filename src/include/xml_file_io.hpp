@@ -75,7 +75,7 @@ bool ReadXMLFile(FileHandle &handle, idx_t max_size, string &content);
 bool ParsesFromHandle(FileHandle &handle);
 
 //! Parse a file into a DOM as it reads, without holding a copy of its bytes.
-XMLDocRAII ParseXMLFile(FileHandle &handle, bool is_html);
+XMLDocRAII ParseXMLFile(FileHandle &handle, bool is_html, XMLParseFailure *failure = nullptr);
 
 //! Called as a parse reads with how much its DOMCostCounter estimate grew. It throws to stop the parse.
 using DOMReserve = std::function<void(idx_t bytes)>;

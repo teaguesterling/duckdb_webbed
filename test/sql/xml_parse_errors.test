@@ -1,0 +1,84 @@
+# name: test/sql/xml_parse_errors.test
+# description: A malformed file's error names where the XML is wrong, using libxml2's report (issue #285)
+# group: [sql]
+
+require webbed
+
+# A malformed string parsed first on the same thread must not silence the reader's report
+statement ok
+SET threads = 1
+
+query I
+SELECT xml_valid('<a><b></a>');
+----
+false
+
+query I
+SELECT len(xml_extract_text('<a><b></a>', '//b'));
+----
+0
+
+statement error
+SELECT * FROM read_xml('test/invalid/mismatch_mid.xml');
+----
+test/invalid/mismatch_mid.xml:5: parser error : Opening and ending tag mismatch: name line 5 and nme
+
+statement ok
+RESET threads
+
+# Streaming names the record the error fell in
+statement error
+SELECT * FROM read_xml('test/invalid/mismatch_mid.xml', maximum_file_size := 1);
+----
+Invalid XML in 'test/invalid/mismatch_mid.xml' at line 5, column 32, in record 3 (<item>), at /root/item/name
+
+# With max_depth 0 the root is the record, whatever record_element names
+statement error
+SELECT * FROM read_xml('test/invalid/mismatch_mid.xml', maximum_file_size := 1, max_depth := 0, record_element := 'item');
+----
+in record 1 (<root>), at /root/item/name
+
+# The report is libxml2's, with the source line
+statement error
+SELECT * FROM read_xml('test/invalid/mismatch_mid.xml', maximum_file_size := 1);
+----
+Opening and ending tag mismatch: name line 5 and nme
+
+# The DOM reader reports the same location, without the record
+statement error
+SELECT * FROM read_xml('test/invalid/mismatch_mid.xml');
+----
+Invalid XML in 'test/invalid/mismatch_mid.xml' at line 5, column 32, at /root/item/name
+
+statement error
+SELECT * FROM read_xml('test/invalid/mismatch_mid.xml');
+----
+Pass ignore_errors := true to skip files that fail to parse.
+
+statement error
+SELECT * FROM read_xml_objects('test/invalid/mismatch_mid.xml');
+----
+Invalid XML in 'test/invalid/mismatch_mid.xml' at line 5, column 32, at /root/item/name
+
+statement error
+SELECT * FROM parse_xml('<root><a></b></root>');
+----
+Invalid XML input at line 1, column
+
+statement ok
+SET errors_as_json = true
+
+statement error
+SELECT * FROM read_xml('test/invalid/mismatch_mid.xml', maximum_file_size := 1);
+----
+"element_path":"/root/item/name"
+
+statement error
+SELECT * FROM read_xml('test/invalid/mismatch_mid.xml', maximum_file_size := 1);
+----
+"record_index":"3"
+
+statement error
+SELECT * FROM read_xml('test/invalid/mismatch_mid.xml');
+----
+"line":"5"
