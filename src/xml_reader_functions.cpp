@@ -707,7 +707,8 @@ OperatorPartitionData XMLReaderFunctions::ReadDocumentGetPartitionData(ClientCon
 
 // The empty column lets a query that reads no column, such as count(*), project nothing, so the scan
 // extracts no field (#291). Without it DuckDB projects the first column.
-static virtual_column_map_t ReadDocumentGetVirtualColumns(ClientContext &context, optional_ptr<FunctionData> bind_data) {
+static virtual_column_map_t ReadDocumentGetVirtualColumns(ClientContext &context,
+                                                          optional_ptr<FunctionData> bind_data) {
 	virtual_column_map_t result;
 	result.insert(make_pair(COLUMN_IDENTIFIER_EMPTY, TableColumn("", LogicalType::BOOLEAN)));
 	return result;

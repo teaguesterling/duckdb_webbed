@@ -2717,8 +2717,7 @@ idx_t XMLSchemaInference::WriteRecordWithSchema(xmlNodePtr record, const std::ve
 		any_prefixed_column = any_prefixed_column || StartsWithAttrPrefix(name, options);
 	}
 
-	const idx_t end =
-	    MinValue<idx_t>(col + (projection ? projection->size() : column_names.size()), out.ColumnCount());
+	const idx_t end = MinValue<idx_t>(col + (projection ? projection->size() : column_names.size()), out.ColumnCount());
 	for (idx_t k = 0; col + k < end; k++) {
 		const idx_t col_idx = projection ? (*projection)[k] : k;
 		if (col_idx == DConstants::INVALID_INDEX) {
