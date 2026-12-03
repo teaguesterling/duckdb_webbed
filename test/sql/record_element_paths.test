@@ -288,3 +288,20 @@ statement error
 SELECT * FROM read_xml('{TEST_DIR}/rp_plain.xml', record_element := 'root//item', maximum_file_size := 10);
 ----
 exceeds maximum size limit
+
+# When inference samples fewer files than the read covers, the error names sample_files and union_by_name
+statement error
+SELECT * FROM read_xml(['{TEST_DIR}/rp_ns.xml', '{TEST_DIR}/rp_plain.xml'], record_element := '/root/item', sample_files := 1);
+----
+Schema inference read 1 of 2 files. If the records are in a later file, pass sample_files := -1 or union_by_name := true to read every file.
+
+query I
+SELECT count(*) FROM read_xml(['{TEST_DIR}/rp_ns.xml', '{TEST_DIR}/rp_plain.xml'], record_element := '/root/item', union_by_name := true);
+----
+2
+
+# A read that sampled every file gets no sampling hint
+statement error
+SELECT * FROM read_xml('{TEST_DIR}/rp_plain.xml', record_element := '/root/itme');
+----
+<!REGEX>:.*sample_files.*

@@ -526,8 +526,8 @@ static bool ResolveFileInference(const FileInferenceResult &file_result) {
 // misspelled name or a namespace mismatch does not read as a file without records. With columns,
 // inference does not run and such a file reads as no rows.
 static void CheckRecordElementMatched(const std::vector<FileInferenceResult> &results,
-                                      const std::vector<std::string> &files, const XMLSchemaOptions &options,
-                                      const char *function_name) {
+                                      const std::vector<std::string> &files, idx_t total_files,
+                                      const XMLSchemaOptions &options, const char *function_name) {
 	const auto &record_element = options.record_element;
 	if (record_element.empty()) {
 		return;
@@ -572,6 +572,11 @@ static void CheckRecordElementMatched(const std::vector<FileInferenceResult> &re
 		message += " In XPath, a name without a prefix matches only elements in no namespace, and these elements are "
 		           "in a default namespace. Write the path as element names only, such as 'root/item', which match "
 		           "by local name, or test local-name(), such as '//*[local-name()=''item'']'.";
+	}
+	if (files.size() < total_files) {
+		message += StringUtil::Format(" Schema inference read %llu of %llu files. If the records are in a later file, "
+		                              "pass sample_files := -1 or union_by_name := true to read every file.",
+		                              static_cast<idx_t>(files.size()), total_files);
 	}
 	message += " To read a file that may have no records, pass the columns parameter.";
 	throw InvalidInputException(message);
@@ -938,7 +943,7 @@ unique_ptr<FunctionData> XMLReaderFunctions::ReadDocumentBind(ClientContext &con
 				MergeInferredColumns(file_result.columns, union_schema, union_formats, union_fits_double, column_order,
 				                     schema_options);
 			}
-			CheckRecordElementMatched(file_results, files_to_scan, schema_options, function_name);
+			CheckRecordElementMatched(file_results, files_to_scan, result->files.size(), schema_options, function_name);
 
 			// Convert union schema to return types
 			if (!union_schema.empty()) {
@@ -1801,7 +1806,7 @@ unique_ptr<FunctionData> XMLReaderFunctions::ReadXMLBind(ClientContext &context,
 					                     column_order, schema_options);
 				}
 			}
-			CheckRecordElementMatched(file_results, files_to_scan, schema_options, "read_xml");
+			CheckRecordElementMatched(file_results, files_to_scan, result->files.size(), schema_options, "read_xml");
 
 			// Convert union schema to return types
 			if (!union_schema.empty()) {
