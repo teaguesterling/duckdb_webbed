@@ -15,8 +15,10 @@ require webbed
 # Baseline: with a sample window forced below the outlier (sample_size:=50) and NO verify pass, the
 # sample sees only integers and infers BIGINT; the out-of-sample non-numeric value then fails to cast
 # and errors. (sample_size:=50, not the default 10240, is what makes record 61 out-of-sample here.)
+# The query reads amount: a scan converts only the columns a query reads (#291), so count(*) alone
+# would not see the value.
 statement error
-SELECT count(*) FROM read_xml('test/xml/schema_inference/sax_out_of_sample_widen.xml',
+SELECT count(amount) FROM read_xml('test/xml/schema_inference/sax_out_of_sample_widen.xml',
                               record_element := 'record', maximum_file_size := 1, sample_size := 50);
 ----
 does not match column type
