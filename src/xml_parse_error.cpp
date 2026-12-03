@@ -6,6 +6,8 @@
 namespace duckdb {
 
 static constexpr int MAX_ELEMENT_PATH_DEPTH = 32;
+// The streamed reader sets XML_PARSE_HUGE, so one name can be megabytes long (issue #295).
+static constexpr size_t MAX_ELEMENT_NAME_BYTES = 256;
 
 XMLParseFailure::~XMLParseFailure() {
 	xmlResetError(&error);
@@ -51,6 +53,24 @@ static void AppendFormatted(void *data, const char *msg, ...) {
 #pragma warning(push)
 #pragma warning(disable : 4996)
 #endif
+static void AppendElementName(std::string &path, const char *name) {
+	size_t len = 0;
+	while (len <= MAX_ELEMENT_NAME_BYTES && name[len]) {
+		len++;
+	}
+	if (len <= MAX_ELEMENT_NAME_BYTES) {
+		path.append(name, len);
+		return;
+	}
+	// Back up over UTF-8 continuation bytes so the cut does not split a character.
+	size_t cut = MAX_ELEMENT_NAME_BYTES;
+	while (cut > 0 && (static_cast<unsigned char>(name[cut]) & 0xC0) == 0x80) {
+		cut--;
+	}
+	path.append(name, cut);
+	path += "...";
+}
+
 static std::string OpenElementPath(xmlParserCtxtPtr ctxt) {
 	if (!ctxt || !ctxt->nameTab || ctxt->nameNr <= 0) {
 		return std::string();
@@ -60,7 +80,7 @@ static std::string OpenElementPath(xmlParserCtxtPtr ctxt) {
 	std::string path = first > 0 ? "/" : "";
 	for (int i = first; i < ctxt->nameNr; i++) {
 		path += "/";
-		path += reinterpret_cast<const char *>(ctxt->nameTab[i]);
+		AppendElementName(path, reinterpret_cast<const char *>(ctxt->nameTab[i]));
 	}
 	return path;
 }

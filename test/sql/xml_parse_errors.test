@@ -82,3 +82,33 @@ statement error
 SELECT * FROM read_xml('test/invalid/mismatch_mid.xml');
 ----
 "line":"5"
+
+# A long element name is cut to 256 bytes in the path (issue #295). The streamed reader sets XML_PARSE_HUGE, so
+# without the cap one 100,000-byte name put the whole name in the message, and again in element_path.
+statement ok
+SET errors_as_json = false
+
+statement ok
+COPY (SELECT '<root><item><' || repeat('n', 100000) || '>x</nope></item></root>') TO '__TEST_DIR__/long_name.xml' (FORMAT csv, HEADER false);
+
+statement error
+SELECT * FROM read_xml('__TEST_DIR__/long_name.xml', maximum_file_size := 1);
+----
+<REGEX>:.*, at /root/item/n{256}\.\.\.\n.*
+
+# The cut falls on a UTF-8 boundary: 256 bytes of a 3-byte character keep 85 characters (255 bytes)
+statement ok
+COPY (SELECT '<root><item><' || repeat('名', 1000) || '>x</nope></item></root>') TO '__TEST_DIR__/long_name_utf8.xml' (FORMAT csv, HEADER false);
+
+statement error
+SELECT * FROM read_xml('__TEST_DIR__/long_name_utf8.xml', maximum_file_size := 1);
+----
+<REGEX>:.*, at /root/item/名{85}\.\.\.\n.*
+
+statement ok
+SET errors_as_json = true
+
+statement error
+SELECT * FROM read_xml('__TEST_DIR__/long_name.xml', maximum_file_size := 1);
+----
+<REGEX>:.*"element_path":"/root/item/n{256}\.\.\.".*
