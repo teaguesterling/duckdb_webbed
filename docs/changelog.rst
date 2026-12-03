@@ -12,6 +12,13 @@ Output change in ``read_xml``, ``read_html``, ``parse_xml`` and ``parse_html``.
   ``xml XML`` column (``html HTML`` for HTML) with no rows, as a streamed read already did. It
   used to bind ``content VARCHAR``.
 
+Error changes in the readers. No query results change.
+
+- A streamed read's parse error is an Invalid Input error. It used to be an IO error.
+- A parse error's element path cuts each element name to 256 bytes and marks the cut with ``...``
+  (#295). A streamed read accepts very long names, and one 5,000,000-byte name made a 5 MB
+  error message.
+
 v2.16.0 (Current)
 -----------------
 
