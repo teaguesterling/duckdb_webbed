@@ -15,13 +15,20 @@ require webbed
 # Baseline: with a sample window forced below the outlier (sample_size:=50) and NO verify pass, the
 # sample sees only integers and infers BIGINT; the out-of-sample non-numeric value then fails to cast
 # and errors. (sample_size:=50, not the default 10240, is what makes record 61 out-of-sample here.)
-# The query reads amount: a scan converts only the columns a query reads (#291), so count(*) alone
-# would not see the value.
+# A query that reads amount raises the error.
 statement error
 SELECT count(amount) FROM read_xml('test/xml/schema_inference/sax_out_of_sample_widen.xml',
                               record_element := 'record', maximum_file_size := 1, sample_size := 50);
 ----
 does not match column type
+
+# A query that reads no column converts no value (#291), so it does not raise: count(*) counts
+# all 61 records. A scan does not fail on a column the query never reads.
+query I
+SELECT count(*) FROM read_xml('test/xml/schema_inference/sax_out_of_sample_widen.xml',
+                              record_element := 'record', maximum_file_size := 1, sample_size := 50);
+----
+61
 
 # With sample_size := -1 the SAX path runs the full-file verify pass, widens `amount` to VARCHAR,
 # and preserves every value: 61 rows, amount VARCHAR, the outlier kept as text.
