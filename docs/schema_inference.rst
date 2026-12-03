@@ -409,10 +409,10 @@ Set ``streaming := false`` to force DOM mode for any file (will error if the fil
 Out-of-Sample Values
 --------------------
 
-Schema inference types each column from a sample of the input, then casts every value to that
-type during extraction. A value that appears **beyond the sample window** and does not fit the
-inferred type, including one the type would rewrite such as ``007`` or ``1.10``, raises an error
-such as::
+Schema inference types each column from a sample of the input, then casts each value of the
+columns a query reads to that type during extraction. A value that appears **beyond the sample
+window** and does not fit the inferred type, including one the type would rewrite such as ``007``
+or ``1.10``, raises an error in a query that reads its column, such as::
 
    Invalid Input Error: read_xml: value '24 495,40 Kč' does not match column type BIGINT,
    which was inferred from the first N sampled values.

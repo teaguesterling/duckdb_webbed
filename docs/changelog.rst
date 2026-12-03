@@ -50,7 +50,8 @@ Performance in the readers. A query that returned rows returns the same rows.
 - ``read_xml`` and ``read_html`` extract only the columns a query reads (#291). DuckDB used to
   discard the other columns after the scan had extracted and converted them. ``count(*)``
   extracts no column. So a value that does not match its column's type raises an error only in
-  a query that reads that column; ``count(*)`` used to raise it too. The DOM or SAX parse and bind-time schema inference still read the whole
+  a query that reads that column; ``count(*)`` used to raise it too. This is a ``design`` output
+  change: to get the error back, read the column. The DOM or SAX parse and bind-time schema inference still read the whole
   document. On a 50-column file of 200,000 records, a one-column read took 8.1 s against 12.1 s
   before (DOM, explicit ``columns``) and 6.1 s against 10.1 s (SAX), median of 3 runs.
 
