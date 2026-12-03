@@ -45,6 +45,14 @@ Error changes in the readers. No query results change.
   (#295). A streamed read accepts very long names, and one 5,000,000-byte name made a 5 MB
   error message.
 
+Performance in the readers. No query results change.
+
+- ``read_xml`` and ``read_html`` extract only the columns a query reads (#291). DuckDB used to
+  discard the other columns after the scan had extracted and converted them. ``count(*)``
+  extracts no column. The DOM or SAX parse and bind-time schema inference still read the whole
+  document. On a 50-column file of 200,000 records, a one-column read took 8.1 s against 12.1 s
+  before (DOM, explicit ``columns``) and 6.1 s against 10.1 s (SAX), median of 3 runs.
+
 v2.16.0 (Current)
 -----------------
 
