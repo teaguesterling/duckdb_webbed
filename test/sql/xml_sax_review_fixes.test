@@ -56,8 +56,14 @@ SELECT count(*) FROM read_xml('test/xml/simple.xml', record_element:='/books/boo
 ----
 2
 
-# Path-style record_element with oversized file should error (can't use SAX)
+# A path of element names streams an oversized file through SAX
+query I
+SELECT count(*) FROM read_xml('test/xml/simple.xml', record_element:='/books/book', maximum_file_size:=1);
+----
+2
+
+# An XPath expression SAX can't stream still errors for an oversized file
 statement error
-SELECT * FROM read_xml('test/xml/simple.xml', record_element:='/books/book', maximum_file_size:=1);
+SELECT * FROM read_xml('test/xml/simple.xml', record_element:='/books/book[@id]', maximum_file_size:=1);
 ----
 exceeds maximum size limit

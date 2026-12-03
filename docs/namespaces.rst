@@ -209,6 +209,9 @@ AWS XML responses use default namespaces:
    -- Works because read_xml strips namespaces by default
    SELECT * FROM read_xml('response.xml', record_element := 'item');
 
+   -- A path of element names also matches by local name
+   SELECT * FROM read_xml('response.xml', record_element := '/DescribeVolumesResponse/volumeSet/item');
+
    -- XPath extraction requires local-name()
    SELECT xml_extract_text(xml, '//*[local-name()="requestId"]')
    FROM read_xml_objects('response.xml');

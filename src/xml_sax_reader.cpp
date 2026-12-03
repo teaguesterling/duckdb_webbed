@@ -29,9 +29,26 @@ static bool NameEquals(const std::string &name, const xmlChar *localname, const 
 	return name == local;
 }
 
+// SAX2 passes each attribute as localname, prefix, URI, value start, value end.
+static bool HasXsiNilTrue(int nb_attributes, const xmlChar **attributes) {
+	for (int i = 0; i < nb_attributes; i++) {
+		const xmlChar **attr = attributes + i * 5;
+		if (!attr[2] || xmlStrEqual(attr[0], BAD_CAST "nil") == 0 ||
+		    xmlStrEqual(attr[2], BAD_CAST XMLSchemaInference::XSI_NAMESPACE_URI) == 0) {
+			continue;
+		}
+		std::string value(reinterpret_cast<const char *>(attr[3]), attr[4] - attr[3]);
+		return XMLSchemaInference::IsXsiNilTrue(value.c_str());
+	}
+	return false;
+}
+
 static bool IsRecordStart(const XMLRecordStream::State &s, const xmlChar *localname, const xmlChar *prefix) {
 	if (s.root_is_record) {
 		return s.depth == 1;
+	}
+	if (s.use_record_path) {
+		return s.record_path.Matches(s.open_names);
 	}
 	if (!s.record_tag.empty()) {
 		return NameEquals(s.record_tag, localname, prefix, s.keep_prefix);
@@ -62,7 +79,17 @@ static void StreamStartElement(void *ctx, const xmlChar *localname, const xmlCha
 	}
 	s.depth++;
 	s.holds_record.push_back(false);
-	if (s.record_depth == 0) {
+	if (s.depth == 1) {
+		auto local = reinterpret_cast<const char *>(localname);
+		s.root_name = prefix ? std::string(reinterpret_cast<const char *>(prefix)) + ":" + local : local;
+		if (!prefix && URI) {
+			s.root_default_namespace = reinterpret_cast<const char *>(URI);
+		}
+	}
+	if (s.use_record_path) {
+		s.open_names.emplace_back(reinterpret_cast<const char *>(localname));
+	}
+	if (s.record_depth == 0 && s.nil_depth == 0) {
 		if (IsRecordStart(s, localname, prefix)) {
 			s.record_depth = s.depth;
 			// The start tag was still buffered when the last chunk ended, so it begins after what was consumed then
@@ -76,6 +103,10 @@ static void StreamStartElement(void *ctx, const xmlChar *localname, const xmlCha
 		} else if (!s.root_element.empty() && s.root_depth == 0 &&
 		           NameEquals(s.root_element, localname, prefix, s.keep_prefix)) {
 			s.root_depth = s.depth;
+		}
+		// The last nb_defaulted attributes come from the DTD, which DOM's xsi:nil check doesn't read
+		if (s.record_depth == 0 && HasXsiNilTrue(nb_attributes - nb_defaulted, attributes)) {
+			s.nil_depth = s.depth;
 		}
 	}
 	xmlSAX2StartElementNs(ctx, localname, prefix, URI, nb_namespaces, namespaces, nb_attributes, nb_defaulted,
@@ -136,6 +167,9 @@ static void StreamEndElement(void *ctx, const xmlChar *localname, const xmlChar 
 	}
 	bool holds_record = s.holds_record.back();
 	s.holds_record.pop_back();
+	if (s.use_record_path) {
+		s.open_names.pop_back();
+	}
 
 	if (s.record_depth == s.depth) {
 		s.record_depth = 0;
@@ -161,6 +195,9 @@ static void StreamEndElement(void *ctx, const xmlChar *localname, const xmlChar 
 			xmlUnlinkNode(node);
 			s.garbage.push_back(node);
 		}
+	}
+	if (s.nil_depth == s.depth) {
+		s.nil_depth = 0;
 	}
 	s.depth--;
 }
@@ -231,9 +268,12 @@ XMLRecordStream::XMLRecordStream(std::unique_ptr<FileHandle> file_p, const std::
 	if (tag.size() >= 2 && tag[0] == '/' && tag[1] == '/') {
 		tag = tag.substr(2);
 	}
-	if (tag.find_first_of("/@*[]") != std::string::npos) {
+	if (ParseRecordPath(options.record_element, state.record_path)) {
+		state.use_record_path = true;
+	} else if (tag.find_first_of("/@*[]") != std::string::npos) {
 		throw InvalidInputException("SAX reader: record_element '%s' contains XPath syntax not supported in SAX mode. "
-		                            "Use a simple element name (e.g., 'item') or set streaming:=false.",
+		                            "Use an element name (e.g., 'item'), a path of element names (e.g., 'root/item'), "
+		                            "or set streaming:=false.",
 		                            options.record_element);
 	}
 	state.record_tag = tag;
@@ -389,12 +429,18 @@ void XMLRecordStream::ThrowParseError() {
 }
 
 std::vector<XMLColumnInfo> SAXStreamReader::InferSchemaFromStream(FileSystem &fs, const std::string &filename,
-                                                                  const XMLSchemaOptions &options) {
+                                                                  const XMLSchemaOptions &options,
+                                                                  RecordMatchReport *report) {
 	idx_t sample_count = static_cast<idx_t>(options.sample_size > 0 ? options.sample_size : 50);
 	XMLDocRAII doc;
 	{
 		XMLRecordStream stream(OpenXMLFile(fs, filename, options.compression), filename, options, sample_count, true);
 		while (stream.ParseChunk()) {
+		}
+		if (report) {
+			report->matched = !stream.Records().empty();
+			report->root_name = stream.RootName();
+			report->root_default_namespace = stream.RootDefaultNamespace();
 		}
 		if (stream.Records().empty()) {
 			return {};

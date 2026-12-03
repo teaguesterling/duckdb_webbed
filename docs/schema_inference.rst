@@ -35,10 +35,40 @@ You can customize this with the ``record_element`` parameter:
    -- Use XPath syntax
    SELECT * FROM read_xml('data.xml', record_element := '//entry');
 
+   -- Select by path
+   SELECT * FROM read_xml('data.xml', record_element := 'catalog/products/product');
+
+A ``record_element`` is a tag name, a path of element names, or any other XPath expression:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 35 65
+
+   * - Value
+     - Matches
+   * - ``'item'`` or ``'//item'``
+     - Every ``item`` element, at any depth
+   * - ``'root/item'``, ``'./root/item'`` or ``'/root/item'``
+     - ``item`` children of the root element ``root``. A relative path starts at the document, as in XPath.
+   * - ``'//parent/item'``
+     - ``item`` children of a ``parent`` element, at any depth
+   * - Any other XPath, such as ``'//item[@status="active"]'``
+     - What libxml2's XPath 1.0 selects, starting at the document
+
+A tag name or a path of element names matches each step by local name, so it finds elements in a
+default namespace (``<catalog xmlns="...">``) and ignores a prefix in the document. A path with a
+prefixed step, such as ``'/root/a:item'``, is XPath: it matches only elements in the namespace the
+document binds ``a`` to on its root element. XPath 1.0 can't name a default namespace, so any other expression only finds such elements
+through ``local-name()``, as in ``'//*[local-name()="item"][@status="active"]'``.
+
+A read whose ``record_element`` matches no element in any file read for schema inference raises an
+error naming the file's root element, rather than returning an empty table. Pass ``columns`` to read
+a file that may have no records, such as an empty feed, as no rows.
+
 .. note::
 
-   A tag name, or ``//tag``, matches the outermost elements with that name at any depth. An ``<item>`` inside
-   another ``<item>`` is not a row of its own: it stays in its parent's column. Use an XPath expression to select
+   A tag name or a path of element names matches the outermost elements it selects. An ``<item>`` inside
+   another ``<item>`` is not a row of its own: it stays in its parent's column. Use a path to select
    the inner elements as rows:
 
    .. code-block:: sql
@@ -358,15 +388,17 @@ streaming instead of building a full DOM tree. This affects schema inference in 
    value" — records are tested and discarded per chunk, so detection is complete without buffering
    the whole prefix in memory, at the cost of one extra read of the file.
 
-2. **Simple ``record_element`` only** — SAX mode matches record elements by simple tag name
-   (e.g., ``'item'``). XPath expressions like ``'//ns:item[@type="active"]'`` or path-based
-   patterns like ``'/root/data/item'`` require DOM parsing. When the file is too large for DOM
-   and the ``record_element`` contains XPath syntax, the extension raises an error.
+2. **Tag names and paths of element names only** — SAX mode matches record elements by tag name
+   (e.g., ``'item'``) or by a path of element names (e.g., ``'/root/data/item'`` or
+   ``'//data/item'``). XPath expressions with predicates, wildcards, axes, or functions, like
+   ``'//ns:item[@type="active"]'``, require DOM parsing. When the file is too large for DOM and
+   the ``record_element`` needs XPath, the extension raises an error.
 
 .. code-block:: sql
 
-   -- Works in SAX mode (simple tag name)
+   -- Works in SAX mode (tag name or path)
    SELECT * FROM read_xml('huge.xml', record_element := 'item');
+   SELECT * FROM read_xml('huge.xml', record_element := '/root/data/item');
 
    -- Falls back to DOM (XPath expression)
    SELECT * FROM read_xml('data.xml', record_element := '//item[@status="active"]');
