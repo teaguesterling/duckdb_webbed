@@ -2477,15 +2477,29 @@ static std::string AttributeForColumn(const std::string &column_name, const XMLS
 }
 
 idx_t XMLSchemaInference::WriteRecord(xmlNodePtr record, const std::vector<XMLColumnInfo> &schema, int remaining_depth,
-                                      const XMLSchemaOptions &options, DataChunk &out, idx_t col, idx_t row) {
+                                      const XMLSchemaOptions &options, DataChunk &out, idx_t col, idx_t row,
+                                      const std::vector<idx_t> *projection) {
 	// AttributeForColumn looks up other columns only when one starts with attr_prefix (a renamed clash)
 	bool any_prefixed_column = false;
 	for (const auto &column : schema) {
 		any_prefixed_column = any_prefixed_column || StartsWithAttrPrefix(column.name, options);
 	}
 
-	// If remaining_depth < 0, serialize the record as XML
+	// If remaining_depth < 0, serialize the record as XML into the first schema column
 	if (remaining_depth < 0) {
+		if (projection) {
+			// Without a projection the caller NULLs the columns after the first; do the same here
+			const idx_t end = MinValue<idx_t>(col + projection->size(), out.ColumnCount());
+			for (idx_t k = 0; col + k < end; k++) {
+				const idx_t schema_idx = (*projection)[k];
+				if (schema_idx == 0) {
+					WriteRecord(record, schema, remaining_depth, options, out, col + k, row);
+				} else if (schema_idx != DConstants::INVALID_INDEX) {
+					FlatVector::SetNull(out.data[col + k], row, true);
+				}
+			}
+			return end;
+		}
 		if (col >= out.ColumnCount()) {
 			return col;
 		}
@@ -2507,11 +2521,14 @@ idx_t XMLSchemaInference::WriteRecord(xmlNodePtr record, const std::vector<XMLCo
 		return col + 1;
 	}
 
-	for (const auto &column : schema) {
-		if (col >= out.ColumnCount()) {
-			break;
+	const idx_t end = MinValue<idx_t>(col + (projection ? projection->size() : schema.size()), out.ColumnCount());
+	for (idx_t k = 0; col + k < end; k++) {
+		const idx_t schema_idx = projection ? (*projection)[k] : k;
+		if (schema_idx == DConstants::INVALID_INDEX) {
+			continue;
 		}
-		auto &column_out = out.data[col++];
+		const auto &column = schema[schema_idx];
+		auto &column_out = out.data[col + k];
 		Value value;
 		bool written = false;
 
@@ -2628,7 +2645,7 @@ idx_t XMLSchemaInference::WriteRecord(xmlNodePtr record, const std::vector<XMLCo
 		}
 	}
 
-	return col;
+	return MaxValue<idx_t>(col, end);
 }
 
 // Reads the first row's leading columns back as Values for parse_xml, which buffers a whole document.
@@ -2693,21 +2710,24 @@ idx_t XMLSchemaInference::WriteRecordWithSchema(xmlNodePtr record, const std::ve
                                                 const std::vector<LogicalType> &column_types,
                                                 const XMLSchemaOptions &options,
                                                 const std::vector<std::string> &column_datetime_formats, DataChunk &out,
-                                                idx_t col, idx_t row) {
+                                                idx_t col, idx_t row, const std::vector<idx_t> *projection) {
 	// AttributeForColumn looks up other columns only when one starts with attr_prefix (a renamed clash)
 	bool any_prefixed_column = false;
 	for (const auto &name : column_names) {
 		any_prefixed_column = any_prefixed_column || StartsWithAttrPrefix(name, options);
 	}
 
-	for (size_t col_idx = 0; col_idx < column_names.size(); col_idx++) {
+	const idx_t end =
+	    MinValue<idx_t>(col + (projection ? projection->size() : column_names.size()), out.ColumnCount());
+	for (idx_t k = 0; col + k < end; k++) {
+		const idx_t col_idx = projection ? (*projection)[k] : k;
+		if (col_idx == DConstants::INVALID_INDEX) {
+			continue;
+		}
 		const auto &column_name = column_names[col_idx];
 		const auto &column_type = column_types[col_idx];
 		const std::string &col_fmt = (col_idx < column_datetime_formats.size()) ? column_datetime_formats[col_idx] : "";
-		if (col >= out.ColumnCount()) {
-			break;
-		}
-		auto &column_out = out.data[col++];
+		auto &column_out = out.data[col + k];
 		Value value;
 		bool written = false;
 
@@ -2768,7 +2788,7 @@ idx_t XMLSchemaInference::WriteRecordWithSchema(xmlNodePtr record, const std::ve
 		}
 	}
 
-	return col;
+	return MaxValue<idx_t>(col, end);
 }
 
 std::vector<std::vector<Value>>
