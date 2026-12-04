@@ -111,7 +111,7 @@ FROM (DESCRIBE SELECT * FROM parse_xml('<root><other>x</other></root>', record_e
 xml	XML
 
 query I
-SELECT count(*) FROM read_xml('__TEST_DIR__/nomatch_none.xml', record_element := 'item', ignore_errors := true);
+SELECT count(*) FROM parse_xml('<root><other>x</other></root>', record_element := 'item', ignore_errors := true);
 ----
 0
 
@@ -158,6 +158,31 @@ query I
 SELECT count(*) FROM read_html('__TEST_DIR__/nomatch_none.html', record_element := 'table', columns := {'td': 'VARCHAR'});
 ----
 0
+
+# inference_mode := 'none' is the other way back: no inference, so no error, and no rows
+query I
+SELECT count(*) FROM read_xml('__TEST_DIR__/nomatch_none.xml', record_element := 'item', inference_mode := 'none');
+----
+0
+
+query I
+SELECT count(*) FROM read_html('__TEST_DIR__/nomatch_none.html', record_element := 'table', inference_mode := 'none');
+----
+0
+
+# When the first file read has no root element, the multi-file message says so, rather than naming an empty one
+statement ok
+COPY (SELECT 1 WHERE false) TO '__TEST_DIR__/nomatch_empty.html' (FORMAT csv, HEADER false);
+
+statement error
+SELECT * FROM read_html(['__TEST_DIR__/nomatch_empty.html', '__TEST_DIR__/nomatch_none.html'], record_element := 'table');
+----
+has no root element
+
+statement error
+SELECT * FROM read_html(['__TEST_DIR__/nomatch_empty.html', '__TEST_DIR__/nomatch_none.html'], record_element := 'table');
+----
+<!REGEX>:.*<>.*
 
 # read_html: one matching file is enough, and the unmatched file reads as no rows
 statement ok
