@@ -705,7 +705,6 @@ read_xml('pattern',
     root_element='root',          -- Specify root element name
     record_element='item',        -- XPath/tag name for elements that become rows
     force_list=['tags'],          -- Element names or paths that should always be LIST type
-    auto_detect=true,             -- Auto-detect schema structure
     max_depth=10,                 -- Maximum parsing depth
     unnest_as='struct',           -- How to unnest nested elements
     all_varchar=false,            -- Force all scalar types to VARCHAR (nested preserved)
@@ -730,7 +729,7 @@ read_xml('pattern',
 - **`root_element`**: Specify the XML root element for schema inference
 - **`record_element`**: XPath expression or tag name identifying which elements become table rows (e.g., `'item'` or `'//item'`)
 - **`force_list`**: Element names or paths that should always be inferred as LIST type, even if they appear only once. A bare name (`'tag'`) or `'//tag'` matches the element at any depth, including inside STRUCTs. A path such as `'sections/columns/items'` matches only that chain of child elements under the record element, and `'//columns/items'` matches the chain at any depth
-- **`auto_detect`**: Enable automatic schema detection and type inference
+- **`auto_detect`**: Accepted for compatibility with DuckDB's other readers, and ignored: inference runs unless `columns` is given. To skip inference, use `inference_mode := 'none'`
 - **`max_depth`**: Maximum nesting depth to parse (prevents infinite recursion, -1 for unlimited with safety cap at 10)
 - **`unnest_as`**: How to handle nested elements ('columns' for flattening, 'struct' for preservation)
 - **`all_varchar`**: Force all scalar datatypes to VARCHAR, preserving nested structure. For example, `STRUCT(a INT, b FLOAT, c INT[], d STRUCT(f INT))` becomes `STRUCT(a VARCHAR, b VARCHAR, c VARCHAR[], d STRUCT(f VARCHAR))`. Useful for preventing data loss during type inference or when you want to handle type conversion yourself (default: false)
