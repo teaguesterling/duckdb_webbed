@@ -391,9 +391,11 @@ Choosing the Inference Pass
   ``record_element`` that matches nothing gives no rows, because no file is read to check it. To
   get typed columns without inference, pass ``columns``.
 
-One difference between ``'dom'`` and ``'sax'`` is known. The streamed parse lifts libxml2's limit of
+Two differences between ``'dom'`` and ``'sax'`` are known. The streamed parse lifts libxml2's limit of
 256 nested elements and the DOM parse does not, so a document nested deeper reads under
-``'sax'`` and raises a parse error under ``'dom'``.
+``'sax'`` and raises a parse error under ``'dom'``. The streamed scan also returns rows as records
+complete, so with a ``LIMIT``, a malformed file whose error comes after its first parse chunk can
+return rows under ``'sax'`` where ``'dom'`` raises.
 
 .. code-block:: sql
 

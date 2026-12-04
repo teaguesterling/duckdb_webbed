@@ -1407,8 +1407,8 @@ void XMLReaderFunctions::ReadDocumentFunction(ClientContext &context, TableFunct
 
 				if (!lstate.sax_parse_complete) {
 					while (true) {
-						// Fail-closed (ignore_errors=false): emit as records complete. A later parse
-						// error aborts the query, so prefix rows never become a result.
+						// ignore_errors=false: emit as records complete. A later parse error aborts
+						// the query, unless a LIMIT stops the scan first: then prefix rows are the result.
 						// ignore_errors: withhold until the whole file is well-formed so a truncated
 						// or trailing-garbage file matches DOM (skip the file, no prefix rows).
 						if (!bind_data.ignore_errors) {
