@@ -1,0 +1,50 @@
+# name: test/sql/github_issue_285_large_file_errors.test
+# description: Issue 285 - a file over maximum_file_size (the CIQUAL compo.xml shape: UTF-8 BOM, CRLF, padded values, empty elements with attributes) must stream in read_xml and return what a DOM read returns, not fail with a bare "SAX parsing error". A reader that cannot stream raises a size error that names maximum_file_size, so the user knows the fix. The reported file was remote; the stream reader is the same for local and httpfs handles, and an HTTP probe with range reads is recorded in the PR.
+# group: [sql]
+
+require webbed
+
+# The fixture is 869 bytes, so maximum_file_size := 200 puts it over the limit.
+
+# =============================================================================
+# read_xml streams the file and returns the DOM read's rows
+# =============================================================================
+
+query IIIIII
+SELECT alim_code, const_code, teneur, min.missing = ' ', code_confiance, source_code
+FROM read_xml('test/xml/github_issue_285_ciqual.xml', maximum_file_size := 200)
+ORDER BY const_code;
+----
+1000	327	1140	true	D	444
+1000	328	274	true	D	444
+1001	400	trace	true	C	12
+
+query I
+SELECT count(*) FROM (
+    (SELECT * FROM read_xml('test/xml/github_issue_285_ciqual.xml')
+     EXCEPT ALL SELECT * FROM read_xml('test/xml/github_issue_285_ciqual.xml', maximum_file_size := 200))
+    UNION ALL
+    (SELECT * FROM read_xml('test/xml/github_issue_285_ciqual.xml', maximum_file_size := 200)
+     EXCEPT ALL SELECT * FROM read_xml('test/xml/github_issue_285_ciqual.xml')));
+----
+0
+
+# =============================================================================
+# Readers that do not stream raise the size error, and it names the parameter
+# =============================================================================
+
+statement error
+SELECT * FROM read_xml_objects('test/xml/github_issue_285_ciqual.xml', maximum_file_size := 200);
+----
+exceeds maximum size limit (200 bytes); raise it with the maximum_file_size parameter
+
+statement error
+SELECT * FROM read_xml('test/xml/github_issue_285_ciqual.xml', maximum_file_size := 200, streaming := false);
+----
+raise it with the maximum_file_size parameter
+
+# Raising the limit, as the error says, reads the file
+query I
+SELECT count(*) FROM read_xml_objects('test/xml/github_issue_285_ciqual.xml', maximum_file_size := 1000);
+----
+1
