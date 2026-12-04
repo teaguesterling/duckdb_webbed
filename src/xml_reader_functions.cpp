@@ -505,6 +505,25 @@ private:
 	idx_t taken = 0;
 };
 
+// Holds one inference slot for its lifetime, so every exit, a throw included, gives it back.
+class InferenceSlot {
+public:
+	InferenceSlot(InferenceSlots &slots, idx_t limit) : slots(slots), running(slots.Take(limit)) {
+	}
+	~InferenceSlot() {
+		slots.Give();
+	}
+	InferenceSlot(const InferenceSlot &) = delete;
+	InferenceSlot &operator=(const InferenceSlot &) = delete;
+
+private:
+	InferenceSlots &slots;
+
+public:
+	//! How many slots were taken when this one was, this one included
+	const idx_t running;
+};
+
 // Infer one file's columns while holding an inference slot. Errors are kept in the result, not
 // thrown, so that the multi-file bind can raise the first error in list order (#292).
 static shared_ptr<FileInferenceResult> InferFileColumnsInSlot(ClientContext &context, const std::string &file_path,
@@ -514,8 +533,9 @@ static shared_ptr<FileInferenceResult> InferFileColumnsInSlot(ClientContext &con
 	auto result = make_shared_ptr<FileInferenceResult>();
 	auto slots = context.registered_state->GetOrCreate<InferenceSlots>(InferenceSlots::KEY);
 	auto limit = InferenceTaskCount(context, NumericLimits<idx_t>::Maximum(), bind_data.max_file_size);
-	auto running = slots->Take(limit);
-	DUCKDB_LOG_DEBUG(context, StringUtil::Format("%s inference: %llu of %llu running", function_name, running, limit));
+	InferenceSlot slot(*slots, limit);
+	DUCKDB_LOG_DEBUG(context,
+	                 StringUtil::Format("%s inference: %llu of %llu running", function_name, slot.running, limit));
 	try {
 		result->inferred = InferFileColumns(FileSystem::GetFileSystem(context), file_path, bind_data, schema_options,
 		                                    mode, result->columns, result->match);
@@ -529,7 +549,6 @@ static shared_ptr<FileInferenceResult> InferFileColumnsInSlot(ClientContext &con
 		result->error = std::current_exception();
 		result->error_is_fatal = true;
 	}
-	slots->Give();
 	return result;
 }
 
