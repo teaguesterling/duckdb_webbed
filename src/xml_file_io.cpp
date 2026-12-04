@@ -84,14 +84,6 @@ vector<OpenFileInfo> GlobFilePatterns(FileSystem &fs, const vector<string> &patt
 	return files;
 }
 
-vector<string> ExpandFilePatterns(FileSystem &fs, const vector<string> &patterns, bool skip_missing) {
-	vector<string> paths;
-	for (auto &file : GlobFilePatterns(fs, patterns, skip_missing)) {
-		paths.push_back(std::move(file.path));
-	}
-	return paths;
-}
-
 optional_idx GlobbedFileSize(const OpenFileInfo &file) {
 	if (!file.extended_info) {
 		return optional_idx();
