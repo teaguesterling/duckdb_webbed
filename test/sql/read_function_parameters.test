@@ -175,10 +175,17 @@ SELECT filename FROM read_xml('test/data/employees.xml', filename := false) LIMI
 ----
 Binder Error
 
-statement error
-SELECT filename FROM read_xml_objects('test/data/employees.xml', filename := false);
+# _objects readers use DuckDB's multi-file reader (#292): filename=false leaves it out of SELECT *,
+# but the virtual filename column can still be selected by name, as in read_json_objects
+query I
+SELECT column_name FROM (DESCRIBE SELECT * FROM read_xml_objects('test/data/employees.xml', filename := false));
 ----
-Binder Error
+xml
+
+query I
+SELECT filename LIKE '%employees.xml' FROM read_xml_objects('test/data/employees.xml', filename := false);
+----
+true
 
 # -----------------------------------------------------------------------------
 # ignore_errors parameter effect

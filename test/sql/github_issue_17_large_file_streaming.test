@@ -71,17 +71,23 @@ true
 # PART 3: Multiple File Processing with Error Handling
 # ============================================================================
 
-# Test 3.1: Process list of specific files
+# Test 3.1: Process list of specific files (test/xml/books.xml does not exist: a missing pattern
+# in a list needs allow_empty := true since #292; ignore_errors no longer skips it)
 query I
 SELECT count(*) >= 1
-FROM read_xml_objects(['test/xml/simple.xml', 'test/xml/books.xml'], ignore_errors=true);
+FROM read_xml_objects(['test/xml/simple.xml', 'test/xml/books.xml'], ignore_errors=true, allow_empty=true);
 ----
 true
 
-# Test 3.2: ignore_errors skips invalid files in batch
+# Test 3.2: a missing file in a list is an error even with ignore_errors (#292); allow_empty skips it
+statement error
+SELECT count(*) FROM read_xml_objects(['test/xml/simple.xml', 'test/xml/nonexistent.xml'], ignore_errors=true);
+----
+No files found that match the pattern
+
 query I
 SELECT count(*) >= 1
-FROM read_xml_objects(['test/xml/simple.xml', 'test/xml/nonexistent.xml'], ignore_errors=true);
+FROM read_xml_objects(['test/xml/simple.xml', 'test/xml/nonexistent.xml'], ignore_errors=true, allow_empty=true);
 ----
 true
 
