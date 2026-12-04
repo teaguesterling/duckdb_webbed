@@ -456,6 +456,28 @@ std::vector<XMLColumnInfo> SAXStreamReader::InferSchemaFromStream(FileSystem &fs
 	return columns;
 }
 
+std::vector<XMLColumnInfo> SAXStreamReader::InferSchemaFullPass(FileSystem &fs, const std::string &filename,
+                                                                const XMLSchemaOptions &options,
+                                                                RecordMatchReport *report) {
+	XMLShapeAccumulator accumulator(options);
+	XMLRecordStream stream(OpenXMLFile(fs, filename, options.compression), filename, options);
+	bool more = true;
+	while (more) {
+		more = stream.ParseChunk();
+		// The stream applied ApplyXsiNil to each record, as DOM inference does to the document
+		for (auto record : stream.Records()) {
+			accumulator.AddRecord(record);
+		}
+		stream.ReleaseRecords();
+	}
+	if (report) {
+		report->matched = accumulator.RecordCount() > 0;
+		report->root_name = stream.RootName();
+		report->root_default_namespace = stream.RootDefaultNamespace();
+	}
+	return accumulator.Finish();
+}
+
 static bool IsNullString(const std::string &text, const XMLSchemaOptions &options) {
 	for (const auto &ns : options.null_strings) {
 		if (text == ns) {

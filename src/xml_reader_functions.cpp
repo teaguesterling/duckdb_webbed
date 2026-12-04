@@ -124,6 +124,45 @@ static std::string ParseEmptyElementsParameter(const Value &val, const char *fun
 	return mode;
 }
 
+// inference_mode: 'auto' (the default), 'dom', 'sax' or 'none', in any case. NULL keeps the default.
+static std::string ParseInferenceModeParameter(const Value &val, const char *function_name) {
+	if (val.IsNull()) {
+		return XMLSchemaOptions {}.inference_mode;
+	}
+	auto mode = StringUtil::Lower(val.ToString());
+	if (mode != "auto" && mode != "dom" && mode != "sax" && mode != "none") {
+		throw BinderException("%s \"inference_mode\" parameter must be one of 'auto', 'dom', 'sax', 'none', got: '%s'",
+		                      function_name, val.ToString());
+	}
+	return mode;
+}
+
+// 'none' infers no types or structure, so an option that asks for them conflicts with it. auto_detect is
+// accepted for compatibility and changes nothing, but true contradicts 'none'. HTML has no SAX pass.
+static void CheckInferenceModeConflicts(XMLSchemaOptions &options, bool auto_detect_true, bool is_html,
+                                        const char *function_name) {
+	if (options.inference_mode == "sax" && is_html) {
+		throw BinderException("%s does not support inference_mode 'sax': HTML has no streamed parse. Use 'auto', "
+		                      "'dom' or 'none'.",
+		                      function_name);
+	}
+	if (options.inference_mode != "none") {
+		return;
+	}
+	if (auto_detect_true) {
+		throw BinderException("%s cannot use inference_mode 'none' with auto_detect := true: 'none' detects no "
+		                      "types.",
+		                      function_name);
+	}
+	if (options.all_varchar) {
+		throw BinderException("%s cannot use inference_mode 'none' with all_varchar := true: 'none' infers no "
+		                      "columns to type. Its one column per record is already XML.",
+		                      function_name);
+	}
+	// The one column per record that max_depth := 1 infers
+	options.max_depth = 1;
+}
+
 // numeric_inference: 'exact' (the default) or 'lenient'. NULL keeps the default.
 static bool ParseNumericInferenceParameter(const Value &val, const char *function_name) {
 	if (val.IsNull()) {
@@ -343,6 +382,24 @@ static bool InferFileColumns(FileSystem &fs, const std::string &file_path, const
                              std::vector<XMLColumnInfo> &inferred_columns, RecordMatchReport &report) {
 	// Only an XML read checks that record_element matched
 	report.matched = mode != ParseMode::XML;
+	const auto &inference_mode = schema_options.inference_mode;
+	const bool streamable = mode == ParseMode::XML && !HasComplexXPath(schema_options.record_element);
+	if (mode == ParseMode::XML && inference_mode == "sax") {
+		if (!streamable) {
+			throw BinderException("inference_mode 'sax' cannot select records with record_element '%s', which needs "
+			                      "XPath. Use an element name or a path of element names, or inference_mode := 'dom'.",
+			                      schema_options.record_element);
+		}
+		inferred_columns = SAXStreamReader::InferSchemaFullPass(fs, file_path, schema_options, &report);
+		return true;
+	}
+	if (inference_mode == "none" && streamable) {
+		// max_depth is 1 under 'none', so the first record decides the one column
+		XMLSchemaOptions first_record = schema_options;
+		first_record.sample_size = 1;
+		inferred_columns = SAXStreamReader::InferSchemaFromStream(fs, file_path, first_record, &report);
+		return true;
+	}
 	auto handle = OpenXMLFile(fs, file_path, bind_data.compression);
 	// A large XML file parses straight from its handle, so its bytes never sit beside the DOM
 	bool parse_from_handle =
@@ -352,7 +409,8 @@ static bool InferFileColumns(FileSystem &fs, const std::string &file_path, const
 	                              : ReadXMLFile(*handle, bind_data.max_file_size, content);
 	if (!fits) {
 		string().swap(content);
-		if (schema_options.streaming && mode == ParseMode::XML && !HasComplexXPath(schema_options.record_element)) {
+		// inference_mode := 'dom' asks for DOM inference, so it takes no sampled stream
+		if (schema_options.streaming && streamable && inference_mode != "dom") {
 			inferred_columns = SAXStreamReader::InferSchemaFromStream(fs, file_path, schema_options, &report);
 			return true;
 		}
@@ -769,6 +827,7 @@ unique_ptr<FunctionData> XMLReaderFunctions::ReadDocumentBind(ClientContext &con
 	schema_options.opaque_type_name = (result->parse_mode == ParseMode::HTML) ? "HTML" : "XML";
 	schema_options.html_input = HTMLInputEncoding::FILE_BYTES;
 	bool has_explicit_columns = false;
+	bool auto_detect_true = false;
 
 	for (auto &kv : input.named_parameters) {
 		if (kv.first == "ignore_errors") {
@@ -812,6 +871,9 @@ unique_ptr<FunctionData> XMLReaderFunctions::ReadDocumentBind(ClientContext &con
 			schema_options.exact_numeric = ParseNumericInferenceParameter(kv.second, function_name);
 		} else if (kv.first == "auto_detect") {
 			schema_options.auto_detect = kv.second.GetValue<bool>();
+			auto_detect_true = schema_options.auto_detect;
+		} else if (kv.first == "inference_mode") {
+			schema_options.inference_mode = ParseInferenceModeParameter(kv.second, function_name);
 		} else if (kv.first == "max_depth") {
 			schema_options.max_depth = kv.second.GetValue<int32_t>();
 		} else if (kv.first == "sample_size") {
@@ -922,6 +984,7 @@ unique_ptr<FunctionData> XMLReaderFunctions::ReadDocumentBind(ClientContext &con
 		                      function_name);
 	}
 	CheckAutoTypeCandidatesConflicts(schema_options, has_explicit_columns, function_name);
+	CheckInferenceModeConflicts(schema_options, auto_detect_true, mode == ParseMode::HTML, function_name);
 
 	// Store schema options in bind_data for use during execution
 	// Inferred numeric columns admit only text they can reproduce. A `columns :=` type is the user's cast.
@@ -1647,6 +1710,7 @@ unique_ptr<FunctionData> XMLReaderFunctions::ReadXMLBind(ClientContext &context,
 	schema_options.opaque_type_name = (result->parse_mode == ParseMode::HTML) ? "HTML" : "XML";
 	schema_options.html_input = HTMLInputEncoding::FILE_BYTES;
 	bool has_explicit_columns = false;
+	bool auto_detect_true = false;
 
 	for (auto &kv : input.named_parameters) {
 		if (kv.first == "ignore_errors") {
@@ -1690,6 +1754,9 @@ unique_ptr<FunctionData> XMLReaderFunctions::ReadXMLBind(ClientContext &context,
 			schema_options.exact_numeric = ParseNumericInferenceParameter(kv.second, "read_xml");
 		} else if (kv.first == "auto_detect") {
 			schema_options.auto_detect = kv.second.GetValue<bool>();
+			auto_detect_true = schema_options.auto_detect;
+		} else if (kv.first == "inference_mode") {
+			schema_options.inference_mode = ParseInferenceModeParameter(kv.second, "read_xml");
 		} else if (kv.first == "max_depth") {
 			schema_options.max_depth = kv.second.GetValue<int32_t>();
 		} else if (kv.first == "sample_size") {
@@ -1798,6 +1865,7 @@ unique_ptr<FunctionData> XMLReaderFunctions::ReadXMLBind(ClientContext &context,
 		                      "Use \"all_varchar\" for automatic schema inference, or specify explicit column types.");
 	}
 	CheckAutoTypeCandidatesConflicts(schema_options, has_explicit_columns, "read_xml");
+	CheckInferenceModeConflicts(schema_options, auto_detect_true, false, "read_xml");
 
 	// Store schema options in bind_data for use during execution
 	// Inferred numeric columns admit only text they can reproduce. A `columns :=` type is the user's cast.
@@ -2452,6 +2520,7 @@ void XMLReaderFunctions::Register(ExtensionLoader &loader) {
 	        {"auto_detect", LogicalType::BOOLEAN},
 	        {"max_depth", LogicalType::INTEGER},
 	        {"sample_size", LogicalType::INTEGER},
+	        {"inference_mode", LogicalType::VARCHAR},
 	        {"sample_files", LogicalType::BIGINT},
 	        {"unnest_as", LogicalType::VARCHAR},      // 'columns' (default) or 'struct' (future)
 	        {"record_element", LogicalType::VARCHAR}, // XPath or tag name for elements that should be rows
@@ -2497,6 +2566,7 @@ void XMLReaderFunctions::Register(ExtensionLoader &loader) {
 	        {"auto_detect", LogicalType::BOOLEAN},
 	        {"max_depth", LogicalType::INTEGER},
 	        {"sample_size", LogicalType::INTEGER},
+	        {"inference_mode", LogicalType::VARCHAR},
 	        {"sample_files", LogicalType::BIGINT},
 	        {"unnest_as", LogicalType::VARCHAR},      // 'columns' (default) or 'struct' (future)
 	        {"record_element", LogicalType::VARCHAR}, // XPath or tag name for elements that should be rows
@@ -2557,6 +2627,7 @@ void XMLReaderFunctions::Register(ExtensionLoader &loader) {
 	        {"auto_detect", LogicalType::BOOLEAN},
 	        {"max_depth", LogicalType::INTEGER},
 	        {"sample_size", LogicalType::INTEGER},
+	        {"inference_mode", LogicalType::VARCHAR},
 	        {"sample_files", LogicalType::BIGINT},
 	        {"unnest_as", LogicalType::VARCHAR},      // 'columns' (default) or 'struct' (future)
 	        {"record_element", LogicalType::VARCHAR}, // XPath or tag name for elements that should be rows
@@ -2601,6 +2672,7 @@ void XMLReaderFunctions::Register(ExtensionLoader &loader) {
 	        {"auto_detect", LogicalType::BOOLEAN},
 	        {"max_depth", LogicalType::INTEGER},
 	        {"sample_size", LogicalType::INTEGER},
+	        {"inference_mode", LogicalType::VARCHAR},
 	        {"sample_files", LogicalType::BIGINT},
 	        {"unnest_as", LogicalType::VARCHAR},      // 'columns' (default) or 'struct' (future)
 	        {"record_element", LogicalType::VARCHAR}, // XPath or tag name for elements that should be rows
