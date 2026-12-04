@@ -29,7 +29,7 @@ SELECT count(*) FROM read_xml(
         [0, 1],
         lambda n: case when n = 0 then 'test/xml/simple.xml' else 'test/xml/nonexistent.xml' end
     ),
-    ignore_errors := true
+    allow_empty := true
 );
 ----
 2

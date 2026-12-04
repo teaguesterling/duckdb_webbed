@@ -303,11 +303,12 @@ SELECT * FROM read_xml('{TEST_DIR}/rp_plain.xml', record_element := 'root//item'
 ----
 exceeds maximum size limit
 
-# When inference samples fewer files than the read covers, the error names sample_files and union_by_name
+# When inference samples only the first file, the error names that file. The multi-file reader does not
+# tell the bind how many files the read covers, so the message no longer counts them (#292)
 statement error
 SELECT * FROM read_xml(['{TEST_DIR}/rp_ns.xml', '{TEST_DIR}/rp_plain.xml'], record_element := '/root/item', sample_files := 1);
 ----
-Schema inference read 1 of 2 files. If the records are in a later file, pass sample_files := -1 or union_by_name := true to read every file.
+rp_ns.xml", whose root element is <catalog xmlns="urn:example:catalog">.
 
 query I
 SELECT count(*) FROM read_xml(['{TEST_DIR}/rp_ns.xml', '{TEST_DIR}/rp_plain.xml'], record_element := '/root/item', union_by_name := true);

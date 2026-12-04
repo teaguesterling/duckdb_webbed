@@ -143,8 +143,8 @@ SELECT xml_extract_text(xml, '/r/a')[1] AS a FROM read_xml('test/xml/late_shape_
 query II
 SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM read_xml('test/xml/xsi_nil/union/*.xml', record_element := 'r', inference_mode := 'none', filename := true));
 ----
-filename	VARCHAR
 xml	XML
+filename	VARCHAR
 
 query II
 SELECT parse_filename(filename) AS f, xml_extract_text(xml, '/r/a')[1] FROM read_xml('test/xml/xsi_nil/union/*.xml', record_element := 'r', inference_mode := 'none', filename := true) ORDER BY f;
