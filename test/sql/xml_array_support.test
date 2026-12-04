@@ -39,11 +39,11 @@ SELECT count(*) FROM read_xml(
 statement error
 SELECT * FROM read_xml_objects([]::VARCHAR[]);
 ----
-No files found
+needs at least one file to read
 
 # Test array with NULL values (should fail)
 statement error
 SELECT * FROM read_xml_objects(['test/xml/simple.xml', NULL]);
 ----
-cannot process NULL file patterns
+cannot take NULL input as parameter
 

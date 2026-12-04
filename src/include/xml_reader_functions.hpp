@@ -30,17 +30,13 @@ public:
 
 private:
 	// Internal unified functions (used by both XML and HTML)
-	static unique_ptr<FunctionData> ReadDocumentObjectsBind(ClientContext &context, TableFunctionBindInput &input,
-	                                                        vector<LogicalType> &return_types,
-	                                                        vector<CompatName> &names, ParseMode mode);
 	static unique_ptr<FunctionData> ReadDocumentBind(ClientContext &context, TableFunctionBindInput &input,
 	                                                 vector<LogicalType> &return_types, vector<CompatName> &names,
 	                                                 ParseMode mode);
-	static void ReadDocumentObjectsFunction(ClientContext &context, TableFunctionInput &data_p, DataChunk &output);
 	static void ReadDocumentFunction(ClientContext &context, TableFunctionInput &data_p, DataChunk &output);
 	static unique_ptr<GlobalTableFunctionState> ReadDocumentInit(ClientContext &context, TableFunctionInitInput &input);
 	// Per-thread state + batch-index tagging for order-preserving multi-file parallelism (issue #72).
-	// Shared by all four read_xml/read_html(/_objects) table functions.
+	// Shared by read_xml and read_html (the _objects readers use DuckDB's multi-file reader, issue #292).
 	static unique_ptr<LocalTableFunctionState> ReadDocumentInitLocal(ExecutionContext &context,
 	                                                                 TableFunctionInitInput &input,
 	                                                                 GlobalTableFunctionState *global_state);
@@ -48,24 +44,12 @@ private:
 	                                                          TableFunctionGetPartitionInput &input);
 
 	// Public XML functions (delegate to internal functions)
-	static void ReadXMLObjectsFunction(ClientContext &context, TableFunctionInput &data_p, DataChunk &output);
-	static unique_ptr<FunctionData> ReadXMLObjectsBind(ClientContext &context, TableFunctionBindInput &input,
-	                                                   vector<LogicalType> &return_types, vector<CompatName> &names);
-	static unique_ptr<GlobalTableFunctionState> ReadXMLObjectsInit(ClientContext &context,
-	                                                               TableFunctionInitInput &input);
-
 	static void ReadXMLFunction(ClientContext &context, TableFunctionInput &data_p, DataChunk &output);
 	static unique_ptr<FunctionData> ReadXMLBind(ClientContext &context, TableFunctionBindInput &input,
 	                                            vector<LogicalType> &return_types, vector<CompatName> &names);
 	static unique_ptr<GlobalTableFunctionState> ReadXMLInit(ClientContext &context, TableFunctionInitInput &input);
 
 	// Public HTML functions (delegate to internal functions)
-	static void ReadHTMLObjectsFunction(ClientContext &context, TableFunctionInput &data_p, DataChunk &output);
-	static unique_ptr<FunctionData> ReadHTMLObjectsBind(ClientContext &context, TableFunctionBindInput &input,
-	                                                    vector<LogicalType> &return_types, vector<CompatName> &names);
-	static unique_ptr<GlobalTableFunctionState> ReadHTMLObjectsInit(ClientContext &context,
-	                                                                TableFunctionInitInput &input);
-
 	static void ReadHTMLFunction(ClientContext &context, TableFunctionInput &data_p, DataChunk &output);
 	static unique_ptr<FunctionData> ReadHTMLBind(ClientContext &context, TableFunctionBindInput &input,
 	                                             vector<LogicalType> &return_types, vector<CompatName> &names);

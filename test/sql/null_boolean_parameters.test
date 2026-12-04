@@ -32,7 +32,7 @@ SELECT * FROM read_xml('test/xml/simple.xml', all_varchar := NULL);
 statement error
 SELECT * FROM read_xml_objects('test/xml/simple.xml', filename := NULL);
 ----
-"filename" expects a non-null boolean value
+Cannot use NULL as argument for "filename"
 
 statement error
 SELECT * FROM parse_xml('<r><i>1</i></r>', auto_detect := NULL);
