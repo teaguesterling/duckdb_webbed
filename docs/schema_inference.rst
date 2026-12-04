@@ -443,6 +443,25 @@ streaming instead of building a full DOM tree. This affects schema inference in 
 Set ``streaming := false`` to force DOM mode for any file (will error if the file exceeds
 ``maximum_file_size``).
 
+Inference over Several Files
+----------------------------
+
+``read_xml`` and ``read_html`` read files through DuckDB's multi-file reader, as ``read_json``
+does. Inference reads the first 8 files of the list and merges their columns in list order. A
+column widens to fit every file, and each column keeps its datetime format.
+
+- ``sample_files := n`` reads the first ``n`` files. ``sample_files := -1`` reads every file. Other
+  values below 1 are an error.
+- ``union_by_name := true`` reads every file.
+- A file past the sample is read with the merged schema. A column that only that file has is not
+  read.
+- When several files fail, the error of the first one in the list is raised.
+- ``record_element`` raises an error only when it matches no element in any file read for
+  inference. A file without a match then reads as no rows.
+
+The files are inferred in parallel, at most ``xml_inference_threads`` at once (see
+:doc:`parameters`).
+
 Out-of-Sample Values
 --------------------
 
