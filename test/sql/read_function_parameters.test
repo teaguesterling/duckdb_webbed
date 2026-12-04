@@ -169,16 +169,29 @@ SELECT filename LIKE '%complex.html' FROM read_html_objects('test/html/complex.h
 ----
 true
 
-# filename=false should NOT include filename column
-statement error
-SELECT filename FROM read_xml('test/data/employees.xml', filename := false) LIMIT 1;
+# read_xml uses DuckDB's multi-file reader (#292): filename=false leaves it out of SELECT *, but the
+# virtual filename column can still be selected by name, as in read_json
+query I
+SELECT 'filename' IN (SELECT column_name FROM (DESCRIBE SELECT * FROM read_xml('test/data/employees.xml', filename := false)));
 ----
-Binder Error
+false
 
-statement error
-SELECT filename FROM read_xml_objects('test/data/employees.xml', filename := false);
+query I
+SELECT filename LIKE '%employees.xml' FROM read_xml('test/data/employees.xml', filename := false) LIMIT 1;
 ----
-Binder Error
+true
+
+# _objects readers use DuckDB's multi-file reader (#292): filename=false leaves it out of SELECT *,
+# but the virtual filename column can still be selected by name, as in read_json_objects
+query I
+SELECT column_name FROM (DESCRIBE SELECT * FROM read_xml_objects('test/data/employees.xml', filename := false));
+----
+xml
+
+query I
+SELECT filename LIKE '%employees.xml' FROM read_xml_objects('test/data/employees.xml', filename := false);
+----
+true
 
 # -----------------------------------------------------------------------------
 # ignore_errors parameter effect

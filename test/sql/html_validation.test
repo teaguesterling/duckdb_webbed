@@ -21,7 +21,7 @@ statement error
 CREATE TEMP TABLE empty_files AS
 SELECT * FROM read_html(CAST([] AS VARCHAR[]), record_element:='item');
 ----
-No files found
+needs at least one file to read
 
 # Test 4: Verify attr_mode parameter accepts only valid values
 # TODO: Add parameter validation for attr_mode

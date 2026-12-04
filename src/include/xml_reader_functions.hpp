@@ -7,6 +7,7 @@
 #include "xml_sax_reader.hpp"
 #include "xml_schema_inference.hpp"
 
+#include <exception>
 #include <mutex>
 
 namespace duckdb {
@@ -30,17 +31,13 @@ public:
 
 private:
 	// Internal unified functions (used by both XML and HTML)
-	static unique_ptr<FunctionData> ReadDocumentObjectsBind(ClientContext &context, TableFunctionBindInput &input,
-	                                                        vector<LogicalType> &return_types,
-	                                                        vector<CompatName> &names, ParseMode mode);
 	static unique_ptr<FunctionData> ReadDocumentBind(ClientContext &context, TableFunctionBindInput &input,
 	                                                 vector<LogicalType> &return_types, vector<CompatName> &names,
 	                                                 ParseMode mode);
-	static void ReadDocumentObjectsFunction(ClientContext &context, TableFunctionInput &data_p, DataChunk &output);
 	static void ReadDocumentFunction(ClientContext &context, TableFunctionInput &data_p, DataChunk &output);
 	static unique_ptr<GlobalTableFunctionState> ReadDocumentInit(ClientContext &context, TableFunctionInitInput &input);
 	// Per-thread state + batch-index tagging for order-preserving multi-file parallelism (issue #72).
-	// Shared by all four read_xml/read_html(/_objects) table functions.
+	// Shared by read_xml and read_html (the _objects readers use DuckDB's multi-file reader, issue #292).
 	static unique_ptr<LocalTableFunctionState> ReadDocumentInitLocal(ExecutionContext &context,
 	                                                                 TableFunctionInitInput &input,
 	                                                                 GlobalTableFunctionState *global_state);
@@ -48,24 +45,12 @@ private:
 	                                                          TableFunctionGetPartitionInput &input);
 
 	// Public XML functions (delegate to internal functions)
-	static void ReadXMLObjectsFunction(ClientContext &context, TableFunctionInput &data_p, DataChunk &output);
-	static unique_ptr<FunctionData> ReadXMLObjectsBind(ClientContext &context, TableFunctionBindInput &input,
-	                                                   vector<LogicalType> &return_types, vector<CompatName> &names);
-	static unique_ptr<GlobalTableFunctionState> ReadXMLObjectsInit(ClientContext &context,
-	                                                               TableFunctionInitInput &input);
-
 	static void ReadXMLFunction(ClientContext &context, TableFunctionInput &data_p, DataChunk &output);
 	static unique_ptr<FunctionData> ReadXMLBind(ClientContext &context, TableFunctionBindInput &input,
 	                                            vector<LogicalType> &return_types, vector<CompatName> &names);
 	static unique_ptr<GlobalTableFunctionState> ReadXMLInit(ClientContext &context, TableFunctionInitInput &input);
 
 	// Public HTML functions (delegate to internal functions)
-	static void ReadHTMLObjectsFunction(ClientContext &context, TableFunctionInput &data_p, DataChunk &output);
-	static unique_ptr<FunctionData> ReadHTMLObjectsBind(ClientContext &context, TableFunctionBindInput &input,
-	                                                    vector<LogicalType> &return_types, vector<CompatName> &names);
-	static unique_ptr<GlobalTableFunctionState> ReadHTMLObjectsInit(ClientContext &context,
-	                                                                TableFunctionInitInput &input);
-
 	static void ReadHTMLFunction(ClientContext &context, TableFunctionInput &data_p, DataChunk &output);
 	static unique_ptr<FunctionData> ReadHTMLBind(ClientContext &context, TableFunctionBindInput &input,
 	                                             vector<LogicalType> &return_types, vector<CompatName> &names);
@@ -107,6 +92,17 @@ private:
 	                                              vector<LogicalType> &return_types, vector<CompatName> &names);
 };
 
+// One file's bind-time inference result. A file skipped under ignore_errors has neither columns
+// nor an error.
+struct FileInferenceResult {
+	bool inferred = false;
+	std::vector<XMLColumnInfo> columns;
+	RecordMatchReport match;
+	std::exception_ptr error;
+	//! The error ends the bind even under ignore_errors (out of memory, or not a DuckDB exception)
+	bool error_is_fatal = false;
+};
+
 // Function data structures
 struct XMLReadFunctionData : public TableFunctionData {
 	vector<string> files;
@@ -114,9 +110,6 @@ struct XMLReadFunctionData : public TableFunctionData {
 	idx_t max_file_size = 16777216; // 16MB default (files above this use SAX streaming)
 	string compression = "auto";
 	ParseMode parse_mode = ParseMode::XML; // Parsing mode (XML or HTML)
-
-	// For _objects functions
-	bool include_filename = false;
 
 	// Explicit schema information (when columns parameter is provided)
 	bool has_explicit_schema = false;
@@ -132,45 +125,9 @@ struct XMLReadFunctionData : public TableFunctionData {
 	// union-schema code path sets has_explicit_schema=true for DOM extraction)
 	std::vector<XMLColumnInfo> inferred_schema;
 
-	// Union by name - combine files with different schemas
-	bool union_by_name = false;
-
-	// Number of files sampled for schema inference on the default (non-union_by_name) multi-file
-	// path. Sampling a bounded handful — rather than only the first file — makes the inferred
-	// schema robust to columns/types a leading file happens not to exhibit, without the cost of
-	// opening an entire glob. `sample_files := -1` samples every file; values < 1 are treated as 1.
-	int64_t schema_sample_files = 8;
-};
-
-// Shared, read-only-after-init state plus a mutex-guarded file dispatcher. All per-file
-// cursor state lives in XMLReadLocalState (below), so each worker thread can process a
-// different file concurrently. See issue #72.
-struct XMLReadGlobalState : public GlobalTableFunctionState {
-	vector<string> files;
-
-	// Projection pushdown (#291): for each output column, the index of the extraction column it
-	// holds, or INVALID_INDEX when it holds no extraction column (filename, or a virtual column).
-	vector<idx_t> projection;
-	idx_t filename_column = DConstants::INVALID_INDEX; // output column of filename, if projected
-
-	idx_t MaxThreads() const override {
-		// One worker per file; a single-file read stays single-threaded (behaviour unchanged,
-		// including the 2-4 GiB whole-document path). DuckDB caps this to the available threads.
-		return files.empty() ? 1 : files.size();
-	}
-
-	// Hand the next file index to a worker, or INVALID_INDEX once the work list is exhausted.
-	idx_t ClaimNextFile() {
-		std::lock_guard<std::mutex> guard(file_lock);
-		if (next_file_index >= files.size()) {
-			return DConstants::INVALID_INDEX;
-		}
-		return next_file_index++;
-	}
-
-private:
-	std::mutex file_lock;
-	idx_t next_file_index = 0;
+	// One file's bind-time inference result, kept so that the multi-file reader's combine_schema can
+	// merge the sampled files in list order (issue #292). Unset when the bind did not infer.
+	shared_ptr<FileInferenceResult> file_inference;
 };
 
 // Per-worker cursor over one file at a time. A worker claims a file from the global
@@ -229,6 +186,31 @@ struct XMLReadLocalState : public LocalTableFunctionState {
 		use_sax = false;
 		file_loaded = false;
 	}
+};
+
+// The scan of one file. DuckDB's multi-file reader runs one per file, each on one thread (the function
+// has no init_local), and reads the files in parallel (issue #292).
+struct XMLReadGlobalState : public GlobalTableFunctionState {
+	vector<string> files;
+
+	// Projection pushdown (#291): for each output column, the index of the extraction column it
+	// holds, or INVALID_INDEX when it holds no extraction column (a virtual column).
+	vector<idx_t> projection;
+	// The scan cursor over the file
+	XMLReadLocalState scan;
+
+	// Hand the next file index to a worker, or INVALID_INDEX once the work list is exhausted.
+	idx_t ClaimNextFile() {
+		std::lock_guard<std::mutex> guard(file_lock);
+		if (next_file_index >= files.size()) {
+			return DConstants::INVALID_INDEX;
+		}
+		return next_file_index++;
+	}
+
+private:
+	std::mutex file_lock;
+	idx_t next_file_index = 0;
 };
 
 // HTML table extraction function data
