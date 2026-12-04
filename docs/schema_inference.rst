@@ -380,8 +380,11 @@ Choosing the Inference Pass
   and the sampled values. It infers the same columns and types as ``'dom'``, so a column that first
   appears in the last record is still found. It never holds the whole document, so its memory at
   bind stays bounded on a large file: about 0.1 GB against 3.0 GB for ``'dom'`` on a 200 MB file.
-  The scan still builds its own document, so a full read peaks near the same memory in both modes. It works with a tag name or a path of element names as
-  ``record_element``; an XPath expression raises. ``read_html`` does not support it.
+  The scan streams too, one record at a time, as for a file over ``maximum_file_size``, so a full
+  read stays bounded as well: 0.1 GB against 3.0 to 5.8 GB for ``'dom'`` on the same file. Two reads
+  keep the DOM scan: ``streaming := false``, and a ``MAP`` or ``ARRAY`` column in ``columns``. It
+  works with a tag name or a path of element names as ``record_element``; an XPath expression
+  raises. ``read_html`` does not support it.
 * ``'none'`` infers nothing, and reads no file at bind. One column, ``xml`` of type ``XML``
   (``html`` of type ``HTML`` in ``read_html``), holds each record element whole, with its tag and
   attributes. Query it with ``xml_extract_text`` and the other XPath functions. A
@@ -389,8 +392,8 @@ Choosing the Inference Pass
   get typed columns without inference, pass ``columns``.
 
 One difference between ``'dom'`` and ``'sax'`` is known. The streamed parse lifts libxml2's limit of
-256 nested elements and the DOM parse does not, so a document nested deeper gets a schema under
-``'sax'`` and a parse error under ``'dom'``.
+256 nested elements and the DOM parse does not, so a document nested deeper reads under
+``'sax'`` and raises a parse error under ``'dom'``.
 
 .. code-block:: sql
 
