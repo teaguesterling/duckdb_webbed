@@ -1,0 +1,295 @@
+# name: test/sql/github_issue_292_read_xml_multi_file.test
+# description: read_xml / read_html on DuckDB's multi-file reader (issue #292, stage 2)
+# group: [sql]
+
+# The readers read files as read_json does. Each parity case compares with read_json on a twin
+# tree, so a drift in either reader fails here.
+
+require webbed
+
+require json
+
+statement ok
+PRAGMA threads=1;
+
+# Twin hive trees. 2024 has v (an integer) and d; 2025 widens v to a double and adds w.
+statement ok
+COPY (SELECT * FROM (VALUES
+    (2024, '<r><item><v>1</v><d>2024-01-02</d></item></r>'),
+    (2025, '<r><item><v>2.5</v><w>x</w><d>2025-03-04</d></item></r>')) t(year, c))
+TO '{TEST_DIR}/i292s2_tree' (FORMAT csv, HEADER false, QUOTE '', PARTITION_BY (year), FILE_EXTENSION 'xml');
+
+statement ok
+COPY (SELECT * FROM (VALUES (2024, 1, '2024-01-02', NULL), (2025, 2.5, '2025-03-04', 'x')) t(year, v, d, w))
+TO '{TEST_DIR}/i292s2_tree' (FORMAT json, PARTITION_BY (year), OVERWRITE_OR_IGNORE);
+
+statement ok
+COPY (SELECT * FROM (VALUES
+    (2024, '<html><body><table><tr><td>1</td></tr></table></body></html>'),
+    (2025, '<html><body><table><tr><td>2</td></tr></table></body></html>')) t(year, c))
+TO '{TEST_DIR}/i292s2_htree' (FORMAT csv, HEADER false, QUOTE '', PARTITION_BY (year), FILE_EXTENSION 'html');
+
+# One file with records, one whose record_element matches nothing
+statement ok
+COPY (SELECT '<r><item><v>1</v><d>2024-01-02</d></item></r>') TO '{TEST_DIR}/i292s2_mix_a.xml' (FORMAT csv, HEADER false, QUOTE '');
+
+statement ok
+COPY (SELECT '<other><x>1</x></other>') TO '{TEST_DIR}/i292s2_mix_c.xml' (FORMAT csv, HEADER false, QUOTE '');
+
+statement ok
+COPY (SELECT '<other><x>2</x></other>') TO '{TEST_DIR}/i292s2_none_c.xml' (FORMAT csv, HEADER false, QUOTE '');
+
+statement ok
+CREATE MACRO layout(q) AS TABLE
+SELECT list(column_name || ' ' || column_type) AS cols FROM query(q);
+
+# -----------------------------------------------------------------------------
+# filename := true goes after the data columns, before the hive columns
+# -----------------------------------------------------------------------------
+query I
+SELECT list(column_name) FROM (DESCRIBE SELECT * FROM read_xml('{TEST_DIR}/i292s2_tree/*/*.xml', record_element := 'item', filename := true));
+----
+[v, d, w, filename, year]
+
+query I
+SELECT list(column_name) FROM (DESCRIBE SELECT * FROM read_html('{TEST_DIR}/i292s2_htree/*/*.html', filename := true));
+----
+[table, filename, year]
+
+# Parity: the same columns and types as read_json
+query I
+SELECT (FROM layout('DESCRIBE SELECT * FROM read_xml(''{TEST_DIR}/i292s2_tree/*/*.xml'', record_element := ''item'', filename := true)'))
+     = (FROM layout('DESCRIBE SELECT * FROM read_json(''{TEST_DIR}/i292s2_tree/*/*.json'', filename := true)'));
+----
+true
+
+# The rows too, apart from the file extension
+query IIIII
+SELECT v, d, w, replace(filename, '.xml', ''), year FROM read_xml('{TEST_DIR}/i292s2_tree/*/*.xml', record_element := 'item', filename := true)
+EXCEPT
+SELECT v, d, w, replace(filename, '.json', ''), year FROM read_json('{TEST_DIR}/i292s2_tree/*/*.json', filename := true);
+----
+
+# -----------------------------------------------------------------------------
+# Hive columns are added by default; hive_partitioning := false removes them
+# -----------------------------------------------------------------------------
+query I
+SELECT (FROM layout('DESCRIBE SELECT * FROM read_xml(''{TEST_DIR}/i292s2_tree/*/*.xml'', record_element := ''item'')'))
+     = (FROM layout('DESCRIBE SELECT * FROM read_json(''{TEST_DIR}/i292s2_tree/*/*.json'')'));
+----
+true
+
+query I
+SELECT (FROM layout('DESCRIBE SELECT * FROM read_xml(''{TEST_DIR}/i292s2_tree/*/*.xml'', record_element := ''item'', hive_partitioning := false)'))
+     = (FROM layout('DESCRIBE SELECT * FROM read_json(''{TEST_DIR}/i292s2_tree/*/*.json'', hive_partitioning := false)'));
+----
+true
+
+query I
+SELECT list(column_name) FROM (DESCRIBE SELECT * FROM read_xml('{TEST_DIR}/i292s2_tree/*/*.xml', record_element := 'item', hive_partitioning := false));
+----
+[v, d, w]
+
+query I
+SELECT list(column_name) FROM (DESCRIBE SELECT * FROM read_html('{TEST_DIR}/i292s2_htree/*/*.html', hive_partitioning := false));
+----
+[table]
+
+query I
+SELECT (FROM layout('DESCRIBE SELECT * FROM read_xml(''{TEST_DIR}/i292s2_tree/*/*.xml'', record_element := ''item'', hive_types := {''year'': ''VARCHAR''})'))
+     = (FROM layout('DESCRIBE SELECT * FROM read_json(''{TEST_DIR}/i292s2_tree/*/*.json'', hive_types := {''year'': ''VARCHAR''})'));
+----
+true
+
+# Hive filters prune files
+query II
+SELECT v, year FROM read_xml('{TEST_DIR}/i292s2_tree/*/*.xml', record_element := 'item') WHERE year = 2025;
+----
+2.5	2025
+
+# -----------------------------------------------------------------------------
+# filename := 'name' and the virtual filename column, as read_json
+# -----------------------------------------------------------------------------
+query I
+SELECT (FROM layout('DESCRIBE SELECT * FROM read_xml(''{TEST_DIR}/i292s2_tree/*/*.xml'', record_element := ''item'', filename := ''src'')'))
+     = (FROM layout('DESCRIBE SELECT * FROM read_json(''{TEST_DIR}/i292s2_tree/*/*.json'', filename := ''src'')'));
+----
+true
+
+query II
+SELECT v, filename LIKE '%year=2024%' FROM read_xml('{TEST_DIR}/i292s2_tree/*/*.xml', record_element := 'item') ORDER BY v;
+----
+1.0	true
+2.5	false
+
+# -----------------------------------------------------------------------------
+# Schema widening and datetime formats over files, with and without union_by_name
+# -----------------------------------------------------------------------------
+query II
+SELECT v, d FROM read_xml('{TEST_DIR}/i292s2_tree/*/*.xml', record_element := 'item', hive_partitioning := false) ORDER BY v;
+----
+1.0	2024-01-02
+2.5	2025-03-04
+
+query I
+SELECT (FROM layout('DESCRIBE SELECT * FROM read_xml(''{TEST_DIR}/i292s2_tree/*/*.xml'', record_element := ''item'', union_by_name := true)'))
+     = (FROM layout('DESCRIBE SELECT * FROM read_json(''{TEST_DIR}/i292s2_tree/*/*.json'', union_by_name := true)'));
+----
+true
+
+# -----------------------------------------------------------------------------
+# sample_files: a positive count or -1, as read_json's maximum_sample_files
+# -----------------------------------------------------------------------------
+statement error
+SELECT * FROM read_xml('{TEST_DIR}/i292s2_tree/*/*.xml', sample_files := 0);
+----
+"sample_files" parameter must be positive, or -1 to remove the limit on the number of files used to determine the schema
+
+statement error
+SELECT * FROM read_xml('{TEST_DIR}/i292s2_tree/*/*.xml', sample_files := -5);
+----
+"sample_files" parameter must be positive, or -1 to remove the limit on the number of files used to determine the schema
+
+statement error
+SELECT * FROM read_html('{TEST_DIR}/i292s2_htree/*/*.html', sample_files := 0);
+----
+"sample_files" parameter must be positive, or -1 to remove the limit on the number of files used to determine the schema
+
+# NULL raised an internal error
+statement error
+SELECT * FROM read_xml('{TEST_DIR}/i292s2_tree/*/*.xml', sample_files := NULL);
+----
+Cannot use NULL as argument to key "sample_files"
+
+# One sampled file: w (only in the second file) is not in the schema
+query I
+SELECT list(column_name) FROM (DESCRIBE SELECT * FROM read_xml('{TEST_DIR}/i292s2_tree/*/*.xml', record_element := 'item', sample_files := 1, hive_partitioning := false));
+----
+[v, d]
+
+query I
+SELECT list(column_name) FROM (DESCRIBE SELECT * FROM read_xml('{TEST_DIR}/i292s2_tree/*/*.xml', record_element := 'item', sample_files := -1, hive_partitioning := false));
+----
+[v, d, w]
+
+# -----------------------------------------------------------------------------
+# record_element matching nothing: the bind raises only when no sampled file matched
+# -----------------------------------------------------------------------------
+# One file of two matches: no fallback xml column, and the other file reads as no rows
+query III
+SELECT v, d, count(*) OVER () FROM read_xml('{TEST_DIR}/i292s2_mix_*.xml', record_element := 'item');
+----
+1	2024-01-02	1
+
+query I
+SELECT list(column_name) FROM (DESCRIBE SELECT * FROM read_xml('{TEST_DIR}/i292s2_mix_*.xml', record_element := 'item', union_by_name := true));
+----
+[v, d]
+
+statement error
+SELECT * FROM read_xml('{TEST_DIR}/i292s2_mix_c.xml', record_element := 'item');
+----
+read_xml: record_element 'item' matched no element in "{TEST_DIR}/i292s2_mix_c.xml", whose root element is <other>.
+
+statement error
+SELECT * FROM read_xml(['{TEST_DIR}/i292s2_mix_c.xml', '{TEST_DIR}/i292s2_none_c.xml'], record_element := 'item');
+----
+read_xml: record_element 'item' matched no element in the 2 files read for schema inference.
+
+# Only the non-matching file is sampled: the bind raises
+statement error
+SELECT * FROM read_xml(['{TEST_DIR}/i292s2_mix_c.xml', '{TEST_DIR}/i292s2_mix_a.xml'], record_element := 'item', sample_files := 1);
+----
+read_xml: record_element 'item' matched no element in "{TEST_DIR}/i292s2_mix_c.xml", whose root element is <other>. To read a file that may have no records, pass the columns parameter.
+
+# -----------------------------------------------------------------------------
+# Globs that match nothing: an error even under ignore_errors; allow_empty := true is the way back
+# -----------------------------------------------------------------------------
+statement error
+SELECT count(*) FROM read_xml('{TEST_DIR}/i292s2_nothing/*.xml', ignore_errors := true);
+----
+No files found that match the pattern
+
+statement error
+SELECT count(*) FROM read_html('{TEST_DIR}/i292s2_nothing/*.html', ignore_errors := true);
+----
+No files found that match the pattern
+
+query I
+SELECT count(*) FROM read_xml('{TEST_DIR}/i292s2_nothing/*.xml', allow_empty := true, columns := {'v': 'INTEGER'});
+----
+0
+
+statement error
+SELECT count(*) FROM read_xml(['{TEST_DIR}/i292s2_mix_a.xml', '{TEST_DIR}/i292s2_nothing.xml'], record_element := 'item', ignore_errors := true);
+----
+No files found that match the pattern
+
+query I
+SELECT count(*) FROM read_xml(['{TEST_DIR}/i292s2_mix_a.xml', '{TEST_DIR}/i292s2_nothing.xml'], record_element := 'item', allow_empty := true);
+----
+1
+
+# -----------------------------------------------------------------------------
+# Rows come in file order
+# -----------------------------------------------------------------------------
+loop i 1 13
+
+statement ok
+COPY (SELECT '<r><item><v>${i}</v></item></r>') TO '{TEST_DIR}/i292s2_ord_${i}.xml' (FORMAT csv, HEADER false, QUOTE '');
+
+endloop
+
+statement ok
+PRAGMA threads=4;
+
+# A plain SELECT keeps insertion order; an aggregate such as list() would not
+query I
+SELECT v FROM read_xml(['{TEST_DIR}/i292s2_ord_1.xml', '{TEST_DIR}/i292s2_ord_2.xml', '{TEST_DIR}/i292s2_ord_3.xml', '{TEST_DIR}/i292s2_ord_4.xml', '{TEST_DIR}/i292s2_ord_5.xml', '{TEST_DIR}/i292s2_ord_6.xml', '{TEST_DIR}/i292s2_ord_7.xml', '{TEST_DIR}/i292s2_ord_8.xml', '{TEST_DIR}/i292s2_ord_9.xml', '{TEST_DIR}/i292s2_ord_10.xml', '{TEST_DIR}/i292s2_ord_11.xml', '{TEST_DIR}/i292s2_ord_12.xml'], record_element := 'item');
+----
+1
+2
+3
+4
+5
+6
+7
+8
+9
+10
+11
+12
+
+# -----------------------------------------------------------------------------
+# xml_inference_threads still caps the files inferred at once. Each inference logs how many
+# run at that moment; the most seen must not pass the setting.
+# -----------------------------------------------------------------------------
+statement ok
+CALL enable_logging(level := 'debug', storage := 'memory');
+
+foreach limit 1 2
+
+statement ok
+CALL truncate_duckdb_logs();
+
+statement ok
+SET xml_inference_threads=${limit};
+
+query I
+SELECT count(*) FROM (DESCRIBE SELECT * FROM read_xml('{TEST_DIR}/i292s2_ord_*.xml', record_element := 'item', union_by_name := true));
+----
+1
+
+query II
+SELECT count(*), max(regexp_extract(message, 'read_xml inference: (\d+) of (\d+) running', 1)::INTEGER) <= ${limit}
+FROM duckdb_logs WHERE message LIKE 'read_xml inference:%';
+----
+12	true
+
+endloop
+
+statement ok
+RESET xml_inference_threads;
+
+statement ok
+CALL disable_logging();
