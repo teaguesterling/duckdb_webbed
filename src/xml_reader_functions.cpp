@@ -159,8 +159,20 @@ static void CheckInferenceModeConflicts(XMLSchemaOptions &options, bool auto_det
 		                      "columns to type. Its one column per record is already XML.",
 		                      function_name);
 	}
-	// The one column per record that max_depth := 1 infers
+	// No depth left inside a record: the scan writes each record element whole (see BindOpaqueRecordColumn)
 	options.max_depth = 1;
+}
+
+// inference_mode := 'none' reads no file at bind. Its one column is the opaque column the readers fall back
+// to, and each row holds one record element whole, so the XPath functions read it (#300).
+static void BindOpaqueRecordColumn(XMLReadFunctionData &result, ParseMode mode, vector<LogicalType> &return_types,
+                                   vector<CompatName> &names) {
+	const bool is_html = mode == ParseMode::HTML;
+	const auto type = is_html ? XMLTypes::HTMLType() : XMLTypes::XMLType();
+	const std::string name = is_html ? "html" : "xml";
+	result.inferred_schema = {XMLColumnInfo(name, type)};
+	return_types.push_back(type);
+	names.push_back(CompatMakeName(name));
 }
 
 // numeric_inference: 'exact' (the default) or 'lenient'. NULL keeps the default.
@@ -391,13 +403,6 @@ static bool InferFileColumns(FileSystem &fs, const std::string &file_path, const
 			                      schema_options.record_element);
 		}
 		inferred_columns = SAXStreamReader::InferSchemaFullPass(fs, file_path, schema_options, &report);
-		return true;
-	}
-	if (inference_mode == "none" && streamable) {
-		// max_depth is 1 under 'none', so the first record decides the one column
-		XMLSchemaOptions first_record = schema_options;
-		first_record.sample_size = 1;
-		inferred_columns = SAXStreamReader::InferSchemaFromStream(fs, file_path, first_record, &report);
 		return true;
 	}
 	auto handle = OpenXMLFile(fs, file_path, bind_data.compression);
@@ -992,7 +997,9 @@ unique_ptr<FunctionData> XMLReaderFunctions::ReadDocumentBind(ClientContext &con
 	result->schema_options = schema_options;
 
 	// Perform schema inference only if no explicit columns were provided
-	if (!has_explicit_columns) {
+	if (!has_explicit_columns && schema_options.inference_mode == "none") {
+		BindOpaqueRecordColumn(*result, mode, return_types, names);
+	} else if (!has_explicit_columns) {
 		try {
 			// Determine which files to scan for schema inference
 			std::vector<std::string> files_to_scan;
@@ -1873,7 +1880,9 @@ unique_ptr<FunctionData> XMLReaderFunctions::ReadXMLBind(ClientContext &context,
 	result->schema_options = schema_options;
 
 	// Perform schema inference only if no explicit columns were provided
-	if (!has_explicit_columns) {
+	if (!has_explicit_columns && schema_options.inference_mode == "none") {
+		BindOpaqueRecordColumn(*result, ParseMode::XML, return_types, names);
+	} else if (!has_explicit_columns) {
 		try {
 			// Determine which files to scan for schema inference
 			std::vector<std::string> files_to_scan;
