@@ -1,0 +1,196 @@
+# name: test/sql/github_issue_292_objects_multi_file.test
+# description: read_xml_objects / read_html_objects read files through DuckDB's multi-file reader, as
+#              read_json_objects does (issue #292, stage 1). Each parity case compares with read_json_objects
+#              on a twin tree, so a drift in either reader fails here.
+# group: [sql]
+
+require webbed
+
+require json
+
+statement ok
+PRAGMA threads=1;
+
+# Twin hive trees: tree/year=2024/data_0.{xml,json}, tree/year=2025/data_0.{xml,json}, and an HTML tree.
+statement ok
+COPY (SELECT * FROM (VALUES (2024, '<r><v>1</v></r>'), (2025, '<r><v>2</v></r>')) t(year, c))
+TO '{TEST_DIR}/i292_tree' (FORMAT csv, HEADER false, QUOTE '', PARTITION_BY (year), FILE_EXTENSION 'xml');
+
+statement ok
+COPY (SELECT * FROM (VALUES (2024, 1), (2025, 2)) t(year, v))
+TO '{TEST_DIR}/i292_tree' (FORMAT json, PARTITION_BY (year), OVERWRITE_OR_IGNORE);
+
+statement ok
+COPY (SELECT * FROM (VALUES (2024, '<html><body><p>1</p></body></html>'), (2025, '<html><body><p>2</p></body></html>')) t(year, c))
+TO '{TEST_DIR}/i292_htree' (FORMAT csv, HEADER false, QUOTE '', PARTITION_BY (year), FILE_EXTENSION 'html');
+
+# The data column's name differs per reader (xml / html / json); map it to 'data' to compare layouts.
+statement ok
+CREATE MACRO layout(q) AS TABLE
+SELECT list(CASE WHEN column_name IN ('xml', 'html', 'json') THEN 'data' ELSE column_name END) AS cols
+FROM query(q);
+
+# -----------------------------------------------------------------------------
+# filename := true goes after the data column, before the hive columns
+# -----------------------------------------------------------------------------
+query I
+SELECT column_name FROM (DESCRIBE SELECT * FROM read_xml_objects('{TEST_DIR}/i292_tree/*/*.xml', filename := true));
+----
+xml
+filename
+year
+
+query I
+SELECT column_name FROM (DESCRIBE SELECT * FROM read_html_objects('{TEST_DIR}/i292_htree/*/*.html', filename := true));
+----
+html
+filename
+year
+
+# Parity: the same layout as read_json_objects
+query I
+SELECT (FROM layout('DESCRIBE SELECT * FROM read_xml_objects(''{TEST_DIR}/i292_tree/*/*.xml'', filename := true)'))
+     = (FROM layout('DESCRIBE SELECT * FROM read_json_objects(''{TEST_DIR}/i292_tree/*/*.json'', filename := true)'));
+----
+true
+
+query I
+SELECT (FROM layout('DESCRIBE SELECT * FROM read_html_objects(''{TEST_DIR}/i292_htree/*/*.html'', filename := true)'))
+     = (FROM layout('DESCRIBE SELECT * FROM read_json_objects(''{TEST_DIR}/i292_tree/*/*.json'', filename := true)'));
+----
+true
+
+# A string names the filename column
+query I
+SELECT column_name FROM (DESCRIBE SELECT * FROM read_xml_objects('{TEST_DIR}/i292_tree/*/*.xml', filename := 'src', hive_partitioning := false));
+----
+xml
+src
+
+# -----------------------------------------------------------------------------
+# Hive columns are added by default; hive_partitioning := false is the way back
+# -----------------------------------------------------------------------------
+query II
+SELECT year, trim(xml::VARCHAR, chr(10)) FROM read_xml_objects('{TEST_DIR}/i292_tree/*/*.xml') ORDER BY year;
+----
+2024	<r><v>1</v></r>
+2025	<r><v>2</v></r>
+
+query I
+SELECT year FROM read_html_objects('{TEST_DIR}/i292_htree/*/*.html') ORDER BY year;
+----
+2024
+2025
+
+# Parity: the same hive values and type as read_json_objects
+query I
+SELECT (SELECT list(year ORDER BY year) FROM read_xml_objects('{TEST_DIR}/i292_tree/*/*.xml'))
+     = (SELECT list(year ORDER BY year) FROM read_json_objects('{TEST_DIR}/i292_tree/*/*.json'));
+----
+true
+
+query I
+SELECT (FROM layout('DESCRIBE SELECT * FROM read_xml_objects(''{TEST_DIR}/i292_tree/*/*.xml'')'))
+     = (FROM layout('DESCRIBE SELECT * FROM read_json_objects(''{TEST_DIR}/i292_tree/*/*.json'')'));
+----
+true
+
+query I
+SELECT (SELECT typeof(year) FROM read_xml_objects('{TEST_DIR}/i292_tree/*/*.xml') LIMIT 1)
+     = (SELECT typeof(year) FROM read_json_objects('{TEST_DIR}/i292_tree/*/*.json') LIMIT 1);
+----
+true
+
+# Hive filters prune files
+query I
+SELECT count(*) FROM read_xml_objects('{TEST_DIR}/i292_tree/*/*.xml') WHERE year = 2025;
+----
+1
+
+# Way back: no hive columns
+query I
+SELECT column_name FROM (DESCRIBE SELECT * FROM read_xml_objects('{TEST_DIR}/i292_tree/*/*.xml', hive_partitioning := false));
+----
+xml
+
+query I
+SELECT column_name FROM (DESCRIBE SELECT * FROM read_html_objects('{TEST_DIR}/i292_htree/*/*.html', hive_partitioning := false));
+----
+html
+
+query I
+SELECT (FROM layout('DESCRIBE SELECT * FROM read_xml_objects(''{TEST_DIR}/i292_tree/*/*.xml'', hive_partitioning := false)'))
+     = (FROM layout('DESCRIBE SELECT * FROM read_json_objects(''{TEST_DIR}/i292_tree/*/*.json'', hive_partitioning := false)'));
+----
+true
+
+# -----------------------------------------------------------------------------
+# The virtual filename column, read without filename := true (needs projection pushdown)
+# -----------------------------------------------------------------------------
+query II
+SELECT parse_filename(filename), trim(xml::VARCHAR, chr(10)) FROM read_xml_objects('{TEST_DIR}/i292_tree/year=2024/*.xml');
+----
+data_0.xml	<r><v>1</v></r>
+
+query I
+SELECT parse_filename(filename) FROM read_html_objects('{TEST_DIR}/i292_htree/year=2025/*.html');
+----
+data_0.html
+
+# Parity: the same files, filtered on the virtual column, as read_json_objects
+query I
+SELECT (SELECT list(replace(filename, '.xml', '') ORDER BY filename) FROM read_xml_objects('{TEST_DIR}/i292_tree/*/*.xml') WHERE filename LIKE '%2025%')
+     = (SELECT list(replace(filename, '.json', '') ORDER BY filename) FROM read_json_objects('{TEST_DIR}/i292_tree/*/*.json') WHERE filename LIKE '%2025%');
+----
+true
+
+# Projection pushdown: a count and a filename-only read do not need the data column
+query I
+SELECT count(*) FROM read_xml_objects('{TEST_DIR}/i292_tree/*/*.xml');
+----
+2
+
+query I
+SELECT count(*) FROM read_html_objects('{TEST_DIR}/i292_htree/*/*.html', hive_partitioning := false);
+----
+2
+
+# -----------------------------------------------------------------------------
+# A missing pattern in a list is an error, even with ignore_errors; allow_empty := true is the way back
+# -----------------------------------------------------------------------------
+statement error
+SELECT * FROM read_xml_objects(['{TEST_DIR}/i292_tree/year=2024/data_0.xml', '{TEST_DIR}/i292_missing.xml'], ignore_errors := true);
+----
+No files found that match the pattern
+
+statement error
+SELECT * FROM read_html_objects(['{TEST_DIR}/i292_htree/year=2024/data_0.html', '{TEST_DIR}/i292_missing.html'], ignore_errors := true);
+----
+No files found that match the pattern
+
+query I
+SELECT trim(xml::VARCHAR, chr(10)) FROM read_xml_objects(['{TEST_DIR}/i292_tree/year=2024/data_0.xml', '{TEST_DIR}/i292_missing.xml'], allow_empty := true);
+----
+<r><v>1</v></r>
+
+query I
+SELECT count(*) FROM read_html_objects(['{TEST_DIR}/i292_htree/year=2024/data_0.html', '{TEST_DIR}/i292_missing.html'], allow_empty := true);
+----
+1
+
+# Parity: read_json_objects behaves the same with and without allow_empty
+statement error
+SELECT * FROM read_json_objects(['{TEST_DIR}/i292_tree/year=2024/data_0.json', '{TEST_DIR}/i292_missing.json'], ignore_errors := true);
+----
+No files found that match the pattern
+
+query I
+SELECT count(*) FROM read_json_objects(['{TEST_DIR}/i292_tree/year=2024/data_0.json', '{TEST_DIR}/i292_missing.json'], allow_empty := true);
+----
+1
+
+# A pattern that matches nothing at all: allow_empty := true gives no rows
+query I
+SELECT count(*) FROM read_xml_objects('{TEST_DIR}/i292_nomatch/*.xml', allow_empty := true);
+----
+0
