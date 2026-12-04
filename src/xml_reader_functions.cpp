@@ -647,15 +647,14 @@ static void CheckRecordElementMatched(const std::vector<FileInferenceResult> &re
 	}
 	auto shown = ShownRecordElement(record_element);
 	const auto &report = results[first].match;
-	auto root = RootElementText(report);
 	std::string message;
 	if (inferred == 1) {
 		message = StringUtil::Format("%s: record_element '%s' matched no element in \"%s\", %s.", function_name, shown,
 		                             files[first], RootElementClause(report));
 	} else {
 		message = StringUtil::Format("%s: record_element '%s' matched no element in the %llu files read for schema "
-		                             "inference. The root element of \"%s\" is %s.",
-		                             function_name, shown, inferred, files[first], root);
+		                             "inference. The first is \"%s\", %s.",
+		                             function_name, shown, inferred, files[first], RootElementClause(report));
 	}
 	std::string sample_note;
 	if (files.size() < total_files) {
