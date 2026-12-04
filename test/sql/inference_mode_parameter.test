@@ -1,0 +1,142 @@
+# name: test/sql/inference_mode_parameter.test
+# description: Issue 291 - the inference_mode parameter of read_xml and read_html: 'auto' (the default) keeps today's inference, 'dom' and 'sax' pick the pass, and 'none' skips inference. Conflicting options and unknown values raise errors.
+# group: [sql]
+
+require webbed
+
+# =============================================================================
+# 'auto' is the default and does what the reader did before the parameter existed
+# =============================================================================
+
+query I
+SELECT (SELECT list(column_name || ':' || column_type) FROM (DESCRIBE SELECT * FROM read_xml('test/xml/projection_pushdown.xml', record_element := 'item')))
+    = (SELECT list(column_name || ':' || column_type) FROM (DESCRIBE SELECT * FROM read_xml('test/xml/projection_pushdown.xml', record_element := 'item', inference_mode := 'auto')));
+----
+true
+
+query I
+SELECT (SELECT list(column_name || ':' || column_type) FROM (DESCRIBE SELECT * FROM read_xml('test/xml/projection_pushdown.xml', record_element := 'item', inference_mode := 'auto')))
+    = (SELECT list(column_name || ':' || column_type) FROM (DESCRIBE SELECT * FROM read_xml('test/xml/projection_pushdown.xml', record_element := 'item', inference_mode := 'dom')));
+----
+true
+
+# The value is not case sensitive
+query I
+SELECT count(*) FROM read_xml('test/xml/projection_pushdown.xml', record_element := 'item', inference_mode := 'SAX');
+----
+4
+
+# =============================================================================
+# 'sax' selects records as 'dom' does: a tag name, a path of element names, and
+# root_element. The fixture-wide parity test reads each file's root children.
+# =============================================================================
+
+query I
+SELECT (SELECT list(column_name || ':' || column_type) FROM (DESCRIBE SELECT * FROM read_xml('test/xml/projection_pushdown.xml', record_element := 'item', inference_mode := 'dom')))
+    = (SELECT list(column_name || ':' || column_type) FROM (DESCRIBE SELECT * FROM read_xml('test/xml/projection_pushdown.xml', record_element := 'item', inference_mode := 'sax')));
+----
+true
+
+query I
+SELECT (SELECT list(column_name || ':' || column_type) FROM (DESCRIBE SELECT * FROM read_xml('test/xml/late_shape_evidence.xml', record_element := 'root/r', sample_size := 1, inference_mode := 'dom')))
+    = (SELECT list(column_name || ':' || column_type) FROM (DESCRIBE SELECT * FROM read_xml('test/xml/late_shape_evidence.xml', record_element := 'root/r', sample_size := 1, inference_mode := 'sax')));
+----
+true
+
+query I
+SELECT (SELECT list(column_name || ':' || column_type) FROM (DESCRIBE SELECT * FROM read_xml('test/xml/late_shape_evidence.xml', root_element := 'root', sample_size := 1, inference_mode := 'dom')))
+    = (SELECT list(column_name || ':' || column_type) FROM (DESCRIBE SELECT * FROM read_xml('test/xml/late_shape_evidence.xml', root_element := 'root', sample_size := 1, inference_mode := 'sax')));
+----
+true
+
+# The deciding evidence outside the sample reaches the SAX pass too
+query II
+SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM read_xml('test/xml/late_shape_evidence.xml', record_element := 'r', sample_size := 1, inference_mode := 'sax'));
+----
+a	INTEGER
+b	STRUCT("#text" VARCHAR, "inner" VARCHAR)
+c	STRUCT("#text" INTEGER, unit VARCHAR)
+d	VARCHAR[]
+e	VARCHAR
+id	VARCHAR
+
+# A record_element that needs XPath cannot stream
+statement error
+SELECT * FROM read_xml('test/xml/late_shape_evidence.xml', record_element := '//r[@id]', inference_mode := 'sax');
+----
+inference_mode 'sax'
+
+# record_element matching nothing raises the same error as under 'dom'
+statement error
+SELECT * FROM read_xml('test/xml/late_shape_evidence.xml', record_element := 'nothing', inference_mode := 'sax');
+----
+nothing
+
+# read_html has no SAX pass
+statement error
+SELECT * FROM read_html('test/html/simple.html', inference_mode := 'sax');
+----
+inference_mode 'sax'
+
+# =============================================================================
+# 'none' skips inference: each record is one value of its record element, as
+# max_depth := 1 infers, found from the first record only
+# =============================================================================
+
+query II
+SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM read_xml('test/xml/late_shape_evidence.xml', record_element := 'r', inference_mode := 'none'));
+----
+r	XML
+
+query I
+SELECT count(*) FROM (
+    (FROM read_xml('test/xml/late_shape_evidence.xml', record_element := 'r', inference_mode := 'none')
+     EXCEPT ALL FROM read_xml('test/xml/late_shape_evidence.xml', record_element := 'r', max_depth := 1))
+    UNION ALL
+    (FROM read_xml('test/xml/late_shape_evidence.xml', record_element := 'r', max_depth := 1)
+     EXCEPT ALL FROM read_xml('test/xml/late_shape_evidence.xml', record_element := 'r', inference_mode := 'none')));
+----
+0
+
+query I
+SELECT count(*) FROM read_xml('test/xml/late_shape_evidence.xml', record_element := 'r', inference_mode := 'none');
+----
+3
+
+# Without record_element the records are the root's children, as before
+query II
+SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM read_xml('test/xml/late_shape_evidence.xml', inference_mode := 'none'));
+----
+r	XML
+
+# columns skips inference whatever the mode
+query I
+SELECT a FROM read_xml('test/xml/late_shape_evidence.xml', record_element := 'r', columns := {'a': 'INTEGER'}, inference_mode := 'none') ORDER BY a;
+----
+1
+2
+3
+
+# =============================================================================
+# Conflicts and unknown values
+# =============================================================================
+
+statement error
+SELECT * FROM read_xml('test/xml/late_shape_evidence.xml', inference_mode := 'fast');
+----
+'auto', 'dom', 'sax', 'none'
+
+statement error
+SELECT * FROM read_xml('test/xml/late_shape_evidence.xml', inference_mode := 'none', auto_detect := true);
+----
+auto_detect
+
+statement error
+SELECT * FROM read_xml('test/xml/late_shape_evidence.xml', inference_mode := 'none', all_varchar := true);
+----
+all_varchar
+
+statement error
+SELECT * FROM read_html('test/html/simple.html', inference_mode := 'fast');
+----
+'auto', 'dom', 'sax', 'none'
