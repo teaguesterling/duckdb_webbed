@@ -375,11 +375,12 @@ Choosing the Inference Pass
   the first ``sample_size`` records of a larger file (see the next section).
 * ``'dom'`` parses the whole file into a tree and infers from every record. A file over
   ``maximum_file_size`` raises the size error instead of streaming a sample.
-* ``'sax'`` streams every record, one at a time, and keeps only what inference needs per field:
+* ``'sax'`` streams the file, one parse chunk at a time, and keeps only what inference needs per field:
   counts, whether an instance has a child element, an attribute or direct text, attribute names,
   and the sampled values. It infers the same columns and types as ``'dom'``, so a column that first
-  appears in the last record is still found. It never holds the whole document, so its memory stays
-  bounded on a large file. It works with a tag name or a path of element names as
+  appears in the last record is still found. It never holds the whole document, so its memory at
+  bind stays bounded on a large file: about 0.1 GB against 3.0 GB for ``'dom'`` on a 200 MB file.
+  The scan still builds its own document, so a full read peaks near the same memory in both modes. It works with a tag name or a path of element names as
   ``record_element``; an XPath expression raises. ``read_html`` does not support it.
 * ``'none'`` infers nothing, and reads no file at bind. One column, ``xml`` of type ``XML``
   (``html`` of type ``HTML`` in ``read_html``), holds each record element whole, with its tag and
@@ -393,7 +394,7 @@ One difference between ``'dom'`` and ``'sax'`` is known. The streamed parse lift
 
 .. code-block:: sql
 
-   -- Find columns in every record of a large file without holding it in memory
+   -- Find columns in every record of a large file without holding it in memory at bind
    SELECT * FROM read_xml('huge.xml', record_element := 'item', inference_mode := 'sax');
 
    -- Skip inference: each record element whole, in one XML column
