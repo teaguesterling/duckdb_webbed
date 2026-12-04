@@ -4,6 +4,36 @@ Changelog
 Unreleased
 ----------
 
+Output change in ``read_xml_objects`` and ``read_html_objects`` (#292). The two readers read
+files through DuckDB's multi-file reader, as ``read_json_objects`` does.
+
+- ``filename := true`` puts the ``filename`` column after ``xml`` (``html`` in
+  ``read_html_objects``). It used to be the first column. To get the old order, select the
+  columns by name: ``SELECT filename, xml FROM read_xml_objects(...)``.
+- A path with ``key=value`` directories, such as ``year=2024/a.xml``, adds one column for each
+  key (hive partitioning), as in ``read_json_objects``. To read without these columns, pass
+  ``hive_partitioning := false``.
+- A pattern in a list that matches no file is an error, also with ``ignore_errors := true``. It
+  used to be skipped. To skip it, pass ``allow_empty := true``. ``ignore_errors`` still skips a
+  file that does not parse or is over ``maximum_file_size``.
+
+New parameters in ``read_xml_objects`` and ``read_html_objects``.
+
+- ``filename`` also takes a string, which names the column: ``filename := 'src'``. A string is
+  always a name, so ``filename := 'true'`` adds a column called ``true``. It used to add
+  ``filename``. Pass ``filename := true``, without quotes, for the old column. A query can select
+  the ``filename`` column without the parameter.
+- ``hive_partitioning``, ``hive_types``, ``hive_types_autocast``, ``union_by_name`` and
+  ``allow_empty`` work as in ``read_json_objects``.
+
+Error changes in ``read_xml_objects`` and ``read_html_objects``. No query results change.
+
+- A pattern that matches no file raises the IO error ``No files found that match the pattern``,
+  also with ``ignore_errors := true``. With ``ignore_errors`` it used to raise an Invalid Input
+  error.
+- A NULL pattern, a NULL ``filename`` or an empty list of patterns raises DuckDB's message for
+  it, as ``read_json_objects`` does.
+
 Output change in ``read_xml``, ``read_html``, ``parse_xml`` and ``parse_html``.
 
 - A file with no element matching ``record_element`` contributes no columns to a
