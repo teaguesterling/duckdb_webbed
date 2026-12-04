@@ -119,11 +119,52 @@ Read XML files as raw document objects for custom processing.
 
 .. code-block:: sql
 
-   read_xml_objects(pattern [, filename=false, ignore_errors=false])
+   read_xml_objects(pattern [, options...])
+
+**Parameters:**
+
+.. list-table::
+   :header-rows: 1
+   :widths: 20 15 65
+
+   * - Parameter
+     - Type
+     - Description
+   * - ``pattern``
+     - VARCHAR or VARCHAR[]
+     - File path, glob pattern, or a list of them
+   * - ``filename``
+     - BOOLEAN or VARCHAR
+     - ``true`` adds a ``filename`` column after ``xml``. A string adds the column under that name (default: false)
+   * - ``ignore_errors``
+     - BOOLEAN
+     - Skip files that fail to parse or are over ``maximum_file_size`` (default: false). A pattern that matches no file is still an error: see ``allow_empty``
+   * - ``maximum_file_size``
+     - BIGINT
+     - Maximum file size in bytes (default: 16MB)
+   * - ``compression``
+     - VARCHAR
+     - ``auto`` (default: from the file extension), ``none``, or a codec such as ``gzip``
+   * - ``hive_partitioning``
+     - BOOLEAN
+     - Add a column for each ``key=value`` directory in the path (default: auto-detected, on when the paths have them)
+   * - ``hive_types``, ``hive_types_autocast``
+     - STRUCT, BOOLEAN
+     - Types of the hive columns, as in ``read_json_objects``
+   * - ``allow_empty``
+     - BOOLEAN
+     - Return no rows for a pattern that matches no file, instead of an error (default: false)
+   * - ``union_by_name``
+     - BOOLEAN
+     - Accepted, as in ``read_json_objects``. Every file has the one ``xml`` column
+
+The files are read through DuckDB's multi-file reader, as in ``read_json_objects``.
 
 **Returns:**
 
-A table with column ``xml`` of type ``XML``. If ``filename=true``, also includes ``filename`` column.
+A table with column ``xml`` of type ``XML``, one row for each file. Then ``filename`` if
+requested, then one column for each hive key. A query can also select ``filename`` without the
+parameter.
 
 **Examples:**
 
@@ -171,11 +212,52 @@ Read HTML files as raw document objects.
 
 .. code-block:: sql
 
-   read_html_objects(pattern [, filename=false, ignore_errors=false])
+   read_html_objects(pattern [, options...])
+
+**Parameters:**
+
+.. list-table::
+   :header-rows: 1
+   :widths: 20 15 65
+
+   * - Parameter
+     - Type
+     - Description
+   * - ``pattern``
+     - VARCHAR or VARCHAR[]
+     - File path, glob pattern, or a list of them
+   * - ``filename``
+     - BOOLEAN or VARCHAR
+     - ``true`` adds a ``filename`` column after ``html``. A string adds the column under that name (default: false)
+   * - ``ignore_errors``
+     - BOOLEAN
+     - Skip files that fail to parse or are over ``maximum_file_size`` (default: false). A pattern that matches no file is still an error: see ``allow_empty``
+   * - ``maximum_file_size``
+     - BIGINT
+     - Maximum file size in bytes (default: 16MB)
+   * - ``compression``
+     - VARCHAR
+     - ``auto`` (default: from the file extension), ``none``, or a codec such as ``gzip``
+   * - ``hive_partitioning``
+     - BOOLEAN
+     - Add a column for each ``key=value`` directory in the path (default: auto-detected, on when the paths have them)
+   * - ``hive_types``, ``hive_types_autocast``
+     - STRUCT, BOOLEAN
+     - Types of the hive columns, as in ``read_json_objects``
+   * - ``allow_empty``
+     - BOOLEAN
+     - Return no rows for a pattern that matches no file, instead of an error (default: false)
+   * - ``union_by_name``
+     - BOOLEAN
+     - Accepted, as in ``read_json_objects``. Every file has the one ``html`` column
+
+The files are read through DuckDB's multi-file reader, as in ``read_json_objects``.
 
 **Returns:**
 
-A table with column ``html`` of type ``HTML``. If ``filename=true``, also includes ``filename`` column.
+A table with column ``html`` of type ``HTML``, one row for each file. Then ``filename`` if
+requested, then one column for each hive key. A query can also select ``filename`` without the
+parameter.
 
 **Examples:**
 
