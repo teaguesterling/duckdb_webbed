@@ -81,8 +81,8 @@ inference_mode 'sax'
 # THE ONE DIFFERENCE FOUND between the passes. The streamed parse sets XML_PARSE_HUGE
 # (see sax_large_file_huge.test) and the DOM parse does not, so a document nested deeper
 # than libxml2's limit of 256 elements gets a schema under 'sax' and a parse error under
-# 'dom'. A file under maximum_file_size is still scanned as DOM, so it reads only when it
-# streams.
+# 'dom'. Under 'sax' the scan streams too (issue 301), so the file reads at any
+# maximum_file_size.
 statement error
 DESCRIBE SELECT * FROM read_xml('test/xml/sax_deep_nesting.xml', inference_mode := 'dom');
 ----
@@ -97,6 +97,25 @@ query I
 SELECT count(*) FROM read_xml('test/xml/sax_deep_nesting.xml', inference_mode := 'sax', maximum_file_size := 1);
 ----
 2
+
+# Issue 301: the file is under maximum_file_size, so a DOM scan would raise here. The rows
+# prove that 'sax' streams the scan, and holds no document for it either.
+query I
+SELECT count(*) FROM read_xml('test/xml/sax_deep_nesting.xml', inference_mode := 'sax');
+----
+2
+
+# streaming := false asks for the DOM scan, which keeps libxml2's depth limit
+statement error
+SELECT count(*) FROM read_xml('test/xml/sax_deep_nesting.xml', inference_mode := 'sax', streaming := false);
+----
+Invalid XML in 'test/xml/sax_deep_nesting.xml'
+
+# MAP and ARRAY have no streamed extraction, so 'sax' falls back to the DOM scan for them
+statement error
+SELECT count(*) FROM read_xml('test/xml/sax_deep_nesting.xml', inference_mode := 'sax', columns := {'id': 'INTEGER', 'm': 'MAP(VARCHAR, VARCHAR)'});
+----
+Invalid XML in 'test/xml/sax_deep_nesting.xml'
 
 # =============================================================================
 # 'none' infers nothing: one opaque column, `xml` of type XML, holds each record
