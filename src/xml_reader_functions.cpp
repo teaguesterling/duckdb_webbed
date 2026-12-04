@@ -596,6 +596,11 @@ static std::string RootElementText(const RecordMatchReport &report) {
 	       (report.root_default_namespace.empty() ? "" : " xmlns=\"" + report.root_default_namespace + "\"") + ">";
 }
 
+// The clause after the one input a no-match error names. An empty HTML document has no root element.
+static std::string RootElementClause(const RecordMatchReport &report) {
+	return report.root_name.empty() ? "which has no root element" : "whose root element is " + RootElementText(report);
+}
+
 // Raise the no-match error. message names the input read and its root element; sample_note says
 // which inputs inference skipped, if any; input names one input, as "file" or "document".
 static void ThrowRecordElementUnmatched(std::string message, const std::string &record_element,
@@ -645,8 +650,8 @@ static void CheckRecordElementMatched(const std::vector<FileInferenceResult> &re
 	auto root = RootElementText(report);
 	std::string message;
 	if (inferred == 1) {
-		message = StringUtil::Format("%s: record_element '%s' matched no element in \"%s\", whose root element is %s.",
-		                             function_name, shown, files[first], root);
+		message = StringUtil::Format("%s: record_element '%s' matched no element in \"%s\", %s.", function_name, shown,
+		                             files[first], RootElementClause(report));
 	} else {
 		message = StringUtil::Format("%s: record_element '%s' matched no element in the %llu files read for schema "
 		                             "inference. The root element of \"%s\" is %s.",
@@ -667,9 +672,8 @@ static void CheckDocumentRecordElementMatched(const RecordMatchReport &report, c
 	if (options.record_element.empty() || report.matched) {
 		return;
 	}
-	auto message =
-	    StringUtil::Format("%s: record_element '%s' matched no element in the document, whose root element is %s.",
-	                       function_name, ShownRecordElement(options.record_element), RootElementText(report));
+	auto message = StringUtil::Format("%s: record_element '%s' matched no element in the document, %s.", function_name,
+	                                  ShownRecordElement(options.record_element), RootElementClause(report));
 	ThrowRecordElementUnmatched(message, options.record_element, report, "", "document");
 }
 
