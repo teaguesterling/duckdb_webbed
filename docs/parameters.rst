@@ -31,7 +31,7 @@ These parameters are available for both ``read_xml`` and ``read_html``:
    * - ``auto_detect``
      - BOOLEAN
      - true
-     - Enable automatic schema detection and type inference
+     - Accepted for compatibility. It changes nothing: inference runs unless ``columns`` is given. To skip inference, use ``inference_mode := 'none'``, which raises an error with ``auto_detect := true``.
 
 Schema Inference Parameters
 ---------------------------
@@ -52,6 +52,10 @@ Schema Inference Parameters
      - VARCHAR
      - NULL
      - Specify the XML root element name for schema inference
+   * - ``inference_mode``
+     - VARCHAR
+     - 'auto'
+     - How schema inference reads each file. ``'auto'``: DOM inference, or a stream of the first ``sample_size`` records for a file over ``maximum_file_size``. ``'dom'``: DOM inference; a file over ``maximum_file_size`` raises the size error. ``'sax'``: a streamed pass over every record that infers the same columns and types as ``'dom'`` without holding the document (``read_xml`` only; a ``record_element`` that needs XPath raises). ``'none'``: no inference; each record is one ``XML`` (or ``HTML``) value named after the record element, as with ``max_depth := 1``: the record's child elements and text, without its own tag or attributes. Only the first record is read at bind. ``'none'`` raises with ``auto_detect := true`` or ``all_varchar := true``. See :ref:`inference-mode`.
    * - ``columns``
      - VARCHAR[]
      - NULL
