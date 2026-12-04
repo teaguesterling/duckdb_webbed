@@ -78,6 +78,26 @@ SELECT * FROM read_html('test/html/simple.html', inference_mode := 'sax');
 ----
 inference_mode 'sax'
 
+# THE ONE DIFFERENCE FOUND between the passes. The streamed parse sets XML_PARSE_HUGE
+# (see sax_large_file_huge.test) and the DOM parse does not, so a document nested deeper
+# than libxml2's limit of 256 elements gets a schema under 'sax' and a parse error under
+# 'dom'. A file under maximum_file_size is still scanned as DOM, so it reads only when it
+# streams.
+statement error
+DESCRIBE SELECT * FROM read_xml('test/xml/sax_deep_nesting.xml', inference_mode := 'dom');
+----
+Invalid XML in 'test/xml/sax_deep_nesting.xml'
+
+query II
+SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM read_xml('test/xml/sax_deep_nesting.xml', inference_mode := 'sax')) WHERE column_name = 'id';
+----
+id	INTEGER
+
+query I
+SELECT count(*) FROM read_xml('test/xml/sax_deep_nesting.xml', inference_mode := 'sax', maximum_file_size := 1);
+----
+2
+
 # =============================================================================
 # 'none' skips inference: each record is one value of its record element, as
 # max_depth := 1 infers, found from the first record only
