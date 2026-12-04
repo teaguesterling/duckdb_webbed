@@ -1,0 +1,191 @@
+# name: test/sql/inference_mode_parameter.test
+# description: Issue 291 - the inference_mode parameter of read_xml and read_html: 'auto' (the default) keeps today's inference, 'dom' and 'sax' pick the pass, and 'none' skips inference. Conflicting options and unknown values raise errors.
+# group: [sql]
+
+require webbed
+
+# =============================================================================
+# 'auto' is the default and does what the reader did before the parameter existed
+# =============================================================================
+
+query I
+SELECT (SELECT list(column_name || ':' || column_type) FROM (DESCRIBE SELECT * FROM read_xml('test/xml/projection_pushdown.xml', record_element := 'item')))
+    = (SELECT list(column_name || ':' || column_type) FROM (DESCRIBE SELECT * FROM read_xml('test/xml/projection_pushdown.xml', record_element := 'item', inference_mode := 'auto')));
+----
+true
+
+query I
+SELECT (SELECT list(column_name || ':' || column_type) FROM (DESCRIBE SELECT * FROM read_xml('test/xml/projection_pushdown.xml', record_element := 'item', inference_mode := 'auto')))
+    = (SELECT list(column_name || ':' || column_type) FROM (DESCRIBE SELECT * FROM read_xml('test/xml/projection_pushdown.xml', record_element := 'item', inference_mode := 'dom')));
+----
+true
+
+# The value is not case sensitive
+query I
+SELECT count(*) FROM read_xml('test/xml/projection_pushdown.xml', record_element := 'item', inference_mode := 'SAX');
+----
+4
+
+# =============================================================================
+# 'sax' selects records as 'dom' does: a tag name, a path of element names, and
+# root_element. The fixture-wide parity test reads each file's root children.
+# =============================================================================
+
+query I
+SELECT (SELECT list(column_name || ':' || column_type) FROM (DESCRIBE SELECT * FROM read_xml('test/xml/projection_pushdown.xml', record_element := 'item', inference_mode := 'dom')))
+    = (SELECT list(column_name || ':' || column_type) FROM (DESCRIBE SELECT * FROM read_xml('test/xml/projection_pushdown.xml', record_element := 'item', inference_mode := 'sax')));
+----
+true
+
+query I
+SELECT (SELECT list(column_name || ':' || column_type) FROM (DESCRIBE SELECT * FROM read_xml('test/xml/late_shape_evidence.xml', record_element := 'root/r', sample_size := 1, inference_mode := 'dom')))
+    = (SELECT list(column_name || ':' || column_type) FROM (DESCRIBE SELECT * FROM read_xml('test/xml/late_shape_evidence.xml', record_element := 'root/r', sample_size := 1, inference_mode := 'sax')));
+----
+true
+
+query I
+SELECT (SELECT list(column_name || ':' || column_type) FROM (DESCRIBE SELECT * FROM read_xml('test/xml/late_shape_evidence.xml', root_element := 'root', sample_size := 1, inference_mode := 'dom')))
+    = (SELECT list(column_name || ':' || column_type) FROM (DESCRIBE SELECT * FROM read_xml('test/xml/late_shape_evidence.xml', root_element := 'root', sample_size := 1, inference_mode := 'sax')));
+----
+true
+
+# The deciding evidence outside the sample reaches the SAX pass too
+query II
+SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM read_xml('test/xml/late_shape_evidence.xml', record_element := 'r', sample_size := 1, inference_mode := 'sax'));
+----
+a	INTEGER
+b	STRUCT("#text" VARCHAR, "inner" VARCHAR)
+c	STRUCT("#text" INTEGER, unit VARCHAR)
+d	VARCHAR[]
+e	VARCHAR
+id	VARCHAR
+
+# A record_element that needs XPath cannot stream
+statement error
+SELECT * FROM read_xml('test/xml/late_shape_evidence.xml', record_element := '//r[@id]', inference_mode := 'sax');
+----
+inference_mode 'sax'
+
+# record_element matching nothing raises the same error as under 'dom'
+statement error
+SELECT * FROM read_xml('test/xml/late_shape_evidence.xml', record_element := 'nothing', inference_mode := 'sax');
+----
+nothing
+
+# read_html has no SAX pass
+statement error
+SELECT * FROM read_html('test/html/simple.html', inference_mode := 'sax');
+----
+inference_mode 'sax'
+
+# THE ONE DIFFERENCE FOUND between the passes. The streamed parse sets XML_PARSE_HUGE
+# (see sax_large_file_huge.test) and the DOM parse does not, so a document nested deeper
+# than libxml2's limit of 256 elements gets a schema under 'sax' and a parse error under
+# 'dom'. A file under maximum_file_size is still scanned as DOM, so it reads only when it
+# streams.
+statement error
+DESCRIBE SELECT * FROM read_xml('test/xml/sax_deep_nesting.xml', inference_mode := 'dom');
+----
+Invalid XML in 'test/xml/sax_deep_nesting.xml'
+
+query II
+SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM read_xml('test/xml/sax_deep_nesting.xml', inference_mode := 'sax')) WHERE column_name = 'id';
+----
+id	INTEGER
+
+query I
+SELECT count(*) FROM read_xml('test/xml/sax_deep_nesting.xml', inference_mode := 'sax', maximum_file_size := 1);
+----
+2
+
+# =============================================================================
+# 'none' infers nothing: one opaque column, `xml` of type XML, holds each record
+# element whole, so the XPath functions read any record, whatever its shape
+# =============================================================================
+
+query II
+SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM read_xml('test/xml/late_shape_evidence.xml', record_element := 'r', inference_mode := 'none'));
+----
+xml	XML
+
+# The value is the record element itself: XPath from /r reaches its children, and the
+# third record's late shape (two d elements, an id attribute) is all there
+query III
+SELECT xml_extract_text(xml, '/r/a')[1] AS a, len(xml_extract_text(xml, '/r/d')), len(xml_extract_text(xml, '/r[@id]/a'))
+FROM read_xml('test/xml/late_shape_evidence.xml', record_element := 'r', inference_mode := 'none') ORDER BY a;
+----
+1	1	0
+2	1	0
+3	2	1
+
+query I
+SELECT count(*) FROM read_xml('test/xml/late_shape_evidence.xml', record_element := 'r', inference_mode := 'none');
+----
+3
+
+# Without record_element the records are the root's children, as before
+query I
+SELECT xml_extract_text(xml, '/r/a')[1] AS a FROM read_xml('test/xml/late_shape_evidence.xml', inference_mode := 'none') ORDER BY a;
+----
+1
+2
+3
+
+# A file over maximum_file_size streams, and its records are the same values
+query I
+SELECT xml_extract_text(xml, '/r/a')[1] AS a FROM read_xml('test/xml/late_shape_evidence.xml', record_element := 'r', inference_mode := 'none', maximum_file_size := 1) ORDER BY a;
+----
+1
+2
+3
+
+# A glob of two files, with filename
+query II
+SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM read_xml('test/xml/xsi_nil/union/*.xml', record_element := 'r', inference_mode := 'none', filename := true));
+----
+filename	VARCHAR
+xml	XML
+
+query II
+SELECT parse_filename(filename) AS f, xml_extract_text(xml, '/r/a')[1] FROM read_xml('test/xml/xsi_nil/union/*.xml', record_element := 'r', inference_mode := 'none', filename := true) ORDER BY f;
+----
+1.xml	x
+2.xml	y
+
+# read_html takes the same path, with the HTML type
+query II
+SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM read_html('test/html/simple.html', inference_mode := 'none'));
+----
+html	HTML
+
+# columns skips inference whatever the mode
+query I
+SELECT a FROM read_xml('test/xml/late_shape_evidence.xml', record_element := 'r', columns := {'a': 'INTEGER'}, inference_mode := 'none') ORDER BY a;
+----
+1
+2
+3
+
+# =============================================================================
+# Conflicts and unknown values
+# =============================================================================
+
+statement error
+SELECT * FROM read_xml('test/xml/late_shape_evidence.xml', inference_mode := 'fast');
+----
+'auto', 'dom', 'sax', 'none'
+
+statement error
+SELECT * FROM read_xml('test/xml/late_shape_evidence.xml', inference_mode := 'none', auto_detect := true);
+----
+auto_detect
+
+statement error
+SELECT * FROM read_xml('test/xml/late_shape_evidence.xml', inference_mode := 'none', all_varchar := true);
+----
+all_varchar
+
+statement error
+SELECT * FROM read_html('test/html/simple.html', inference_mode := 'fast');
+----
+'auto', 'dom', 'sax', 'none'

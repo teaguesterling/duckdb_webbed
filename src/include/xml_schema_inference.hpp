@@ -4,6 +4,7 @@
 #include "xml_utils.hpp"
 #include <libxml/parser.h>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 #include "duckdb/function/scalar/strftime_format.hpp"
 
@@ -129,7 +130,10 @@ struct XMLSchemaOptions {
 	bool preserve_whitespace = true; // Preserve internal whitespace in text content (default: true for v2.0.0)
 
 	// Type forcing
-	bool all_varchar = false;              // Force all scalar types to VARCHAR (nested structure preserved)
+	bool all_varchar = false; // Force all scalar types to VARCHAR (nested structure preserved)
+	// How bind-time inference reads a file: 'auto' (DOM, or a sampled stream over maximum_file_size), 'dom',
+	// 'sax' (a streamed pass over every record) or 'none' (one opaque column per record, from the first record)
+	std::string inference_mode = "auto";
 	std::vector<std::string> null_strings; // Values to treat as NULL (empty = default behavior)
 	// Scalar types inference may choose (read_csv's auto_type_candidates). Empty allows every type
 	// inference produces. VARCHAR is always allowed, whether listed or not.
@@ -248,6 +252,67 @@ struct ColumnAnalysis {
 	ColumnAnalysis(const std::string &name, bool is_attribute = false)
 	    : name(name), is_attribute(is_attribute), occurrence_count(0), repeats_in_record(false) {
 	}
+};
+
+// What DOM inference reads from all instances of one element name at one place in the records, kept as the
+// instances stream past, so streamed inference (inference_mode := 'sax') need not hold them. Each field is
+// what InferColumnType reads from ColumnAnalysis::instances, and each sample list keeps the values in
+// document order under the filter that one of its loops applies.
+struct XMLShapeSummary {
+	std::string name;
+	bool is_attribute = false;
+	idx_t occurrence_count = 0; // Instances in all records (top level), or the most in one parent (nested)
+	bool repeats = false;       // Some record or parent instance holds more than one
+	bool any_element_children = false;
+	bool any_attributes = false;
+	bool any_direct_text = false;
+	//! Attribute names in first-seen order, namespace prefix stripped under namespaces 'strip'
+	std::vector<std::string> attribute_names;
+	std::unordered_set<std::string> attribute_seen;
+	//! Child element groups in first-seen order, tracked while depth allows a STRUCT or LIST of them. Names
+	//! group without case, as in GroupChildElements (issue #257).
+	std::vector<unique_ptr<XMLShapeSummary>> children;
+	case_insensitive_map_t<idx_t> child_index;
+	std::vector<idx_t> child_last_parent;
+	std::vector<int> child_count_in_parent;
+	idx_t instances_seen = 0;
+	//! Non-empty, non-null text, and whether its instance had an attribute (a leaf's samples)
+	std::vector<std::string> text_samples;
+	std::vector<bool> text_sample_has_attributes;
+	//! Non-empty text, null strings included (a list or attribute STRUCT's #text samples)
+	std::vector<std::string> nonempty_samples;
+	//! Non-empty, non-null text of instances with direct text (a mixed-content #text field's samples)
+	std::vector<std::string> direct_text_samples;
+
+	XMLShapeSummary(std::string name_p, bool is_attribute_p) : name(std::move(name_p)), is_attribute(is_attribute_p) {
+	}
+};
+
+// Builds the columns InferSchemaFromDocument would infer for a set of records, one record at a time, so a
+// record's nodes can be freed once it is added.
+class XMLShapeAccumulator {
+public:
+	explicit XMLShapeAccumulator(const XMLSchemaOptions &options);
+	//! Add one record. ApplyXsiNil must already have run on it.
+	void AddRecord(xmlNodePtr record);
+	idx_t RecordCount() const {
+		return record_count;
+	}
+	std::vector<XMLColumnInfo> Finish();
+
+private:
+	void AddInstance(XMLShapeSummary &summary, xmlNodePtr node, int remaining_depth);
+	idx_t TopLevelColumn(const std::string &name, bool is_attribute);
+
+	const XMLSchemaOptions &options;
+	int remaining_depth;
+	idx_t record_count = 0;
+	std::string first_record_name;
+	std::string record_local_name;
+	std::vector<unique_ptr<XMLShapeSummary>> columns;
+	std::unordered_map<std::string, idx_t> column_index;
+	std::vector<idx_t> last_record;
+	std::vector<int> count_in_record;
 };
 
 // Core schema inference engine
@@ -379,6 +444,14 @@ private:
 	static bool SampledIntegersFitDouble(const ColumnAnalysis &column, const XMLSchemaOptions &options);
 	static LogicalType InferColumnType(const ColumnAnalysis &column, int remaining_depth,
 	                                   const XMLSchemaOptions &options, std::string &winning_datetime_format);
+	// InferColumnType over a summary of the instances instead of the instances themselves
+	friend class XMLShapeAccumulator;
+	static LogicalType InferSummaryType(const XMLShapeSummary &summary, const std::vector<std::string> &ancestors,
+	                                    int remaining_depth, const XMLSchemaOptions &options,
+	                                    std::string &winning_datetime_format);
+	static std::vector<std::string> SummaryAttributeNames(const XMLShapeSummary &summary,
+	                                                      const XMLSchemaOptions &options,
+	                                                      const std::vector<std::string> &child_names);
 
 	// Internal helper functions
 	static void AnalyzeElement(xmlNodePtr node, std::unordered_map<std::string, ElementPattern> &patterns,

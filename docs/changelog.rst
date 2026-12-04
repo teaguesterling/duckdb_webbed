@@ -45,6 +45,17 @@ Error changes in the readers. No query results change.
   (#295). A streamed read accepts very long names, and one 5,000,000-byte name made a 5 MB
   error message.
 
+New parameter. The default output does not change.
+
+- ``read_xml`` and ``read_html`` take ``inference_mode := 'auto' | 'dom' | 'sax' | 'none'`` (#291).
+  ``'auto'``, the default, keeps today's choice. ``'sax'`` streams every record and infers the same
+  columns and types as ``'dom'`` without holding the document. On a 200 MB file of 50 columns and
+  200,000 records, schema inference at bind used about 0.1 GB against 3.0 GB. A full read still
+  peaks near 2.9 GB, because the scan builds its own document. ``'none'`` reads no file at bind:
+  one column, ``xml`` (``html`` in ``read_html``), holds each record element whole, for the XPath
+  functions. ``auto_detect`` is
+  documented as what it is: accepted, with no effect.
+
 Performance in the readers. A query that returned rows returns the same rows.
 
 - ``read_xml`` and ``read_html`` extract only the columns a query reads (#291). DuckDB used to

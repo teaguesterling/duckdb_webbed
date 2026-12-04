@@ -116,6 +116,12 @@ public:
 	                                                        const XMLSchemaOptions &options,
 	                                                        RecordMatchReport *report = nullptr);
 
+	// inference_mode := 'sax': stream every record and infer what DOM inference infers over the whole
+	// file, holding one chunk of records at a time instead of the document.
+	static std::vector<XMLColumnInfo> InferSchemaFullPass(FileSystem &fs, const std::string &filename,
+	                                                      const XMLSchemaOptions &options,
+	                                                      RecordMatchReport *report = nullptr);
+
 	// Opt-in second bind-time pass (sample_size <= 0): stream the whole file and widen to VARCHAR any
 	// column whose out-of-sample values don't cast to the sampled type, and append child elements first
 	// seen past the sample. Memory stays bounded by one chunk of records.

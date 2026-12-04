@@ -987,6 +987,359 @@ LogicalType XMLSchemaInference::InferColumnType(const ColumnAnalysis &column, in
 	return XMLTypes::OpaqueType(options.opaque_type_name);
 }
 
+// =============================================================================
+// Streamed inference (inference_mode := 'sax'). XMLShapeAccumulator keeps, per element name and place,
+// what InferColumnType reads from all instances, and InferSummaryType makes the same decisions from it.
+// Each branch below mirrors the branch of InferColumnType it names.
+// =============================================================================
+
+// CollectAttributeNames over the names a summary kept. Those are first-seen and distinct, and the renaming
+// below depends only on the name, so a later repeat of a name could not change the result.
+std::vector<std::string> XMLSchemaInference::SummaryAttributeNames(const XMLShapeSummary &summary,
+                                                                   const XMLSchemaOptions &options,
+                                                                   const std::vector<std::string> &child_names) {
+	std::vector<std::string> names;
+	if (options.attr_mode == "discard") {
+		return names;
+	}
+	const case_insensitive_set_t children(child_names.begin(), child_names.end());
+	case_insensitive_set_t seen(child_names.begin(), child_names.end());
+	for (auto attr_name : summary.attribute_names) {
+		if (!options.attr_prefix.empty() && children.count(attr_name)) {
+			attr_name = options.attr_prefix + attr_name;
+		}
+		if (seen.insert(attr_name).second) {
+			names.push_back(attr_name);
+		}
+	}
+	return names;
+}
+
+LogicalType XMLSchemaInference::InferSummaryType(const XMLShapeSummary &summary,
+                                                 const std::vector<std::string> &ancestors, int remaining_depth,
+                                                 const XMLSchemaOptions &options,
+                                                 std::string &winning_datetime_format) {
+	winning_datetime_format.clear();
+	if (summary.is_attribute) {
+		return LogicalType::VARCHAR;
+	}
+	bool force_as_list = !options.force_list.empty() && MatchesForceList(options.force_list, ancestors, summary.name);
+	const bool keep_attributes = options.attr_mode != "discard";
+
+	// Leaf: no instance has a child element, and none has an attribute that counts
+	bool all_leaf = !summary.any_element_children && !(keep_attributes && summary.any_attributes);
+	if (all_leaf) {
+		std::vector<std::string> sample_values;
+		for (idx_t i = 0; i < summary.text_samples.size(); i++) {
+			if (!(keep_attributes && summary.text_sample_has_attributes[i])) {
+				sample_values.push_back(summary.text_samples[i]);
+			}
+		}
+		bool no_evidence = summary.text_samples.empty() && options.empty_elements != "string";
+		LogicalType scalar_type =
+		    no_evidence ? LogicalType::SQLNULL : InferTypeFromSamples(sample_values, options, winning_datetime_format);
+		if (force_as_list || summary.repeats) {
+			return LogicalType::LIST(scalar_type);
+		}
+		return scalar_type;
+	}
+
+	// Mixed content: a leading text_key field
+	auto add_mixed_text_field = [&](const std::vector<std::string> &child_names, child_list_t<LogicalType> &fields) {
+		if (!summary.any_direct_text) {
+			return;
+		}
+		for (const auto &name : child_names) {
+			if (StringUtil::CIEquals(name, options.text_key)) {
+				return;
+			}
+		}
+		std::string text_winning_fmt;
+		LogicalType text_type = summary.direct_text_samples.empty()
+		                            ? LogicalType::VARCHAR
+		                            : InferTypeFromSamples(summary.direct_text_samples, options, text_winning_fmt);
+		fields.insert(fields.begin(), make_pair(CompatMakeIdentifier(options.text_key), text_type));
+	};
+
+	// Complex element at the depth limit
+	if (remaining_depth <= 0) {
+		if (force_as_list) {
+			return LogicalType::LIST(XMLTypes::OpaqueType(options.opaque_type_name));
+		}
+		return XMLTypes::OpaqueType(options.opaque_type_name);
+	}
+
+	std::vector<std::string> child_names;
+	for (auto &child : summary.children) {
+		child_names.push_back(child->name);
+	}
+	std::vector<std::string> child_ancestors;
+	if (!options.force_list.empty()) {
+		child_ancestors = ancestors;
+		child_ancestors.push_back(summary.name);
+	}
+	auto child_fields = [&](child_list_t<LogicalType> &fields) {
+		for (auto &child : summary.children) {
+			std::string nested_winning_fmt;
+			LogicalType child_type =
+			    InferSummaryType(*child, child_ancestors, remaining_depth - 1, options, nested_winning_fmt);
+			fields.push_back(make_pair(CompatMakeIdentifier(child->name), child_type));
+		}
+	};
+
+	// Repeats in a record, or forced to a list
+	if (summary.repeats || force_as_list) {
+		child_list_t<LogicalType> struct_fields;
+		for (const auto &attr_name : SummaryAttributeNames(summary, options, child_names)) {
+			struct_fields.push_back(make_pair(CompatMakeIdentifier(attr_name), LogicalType::VARCHAR));
+		}
+		if (child_names.empty() && !struct_fields.empty() && !summary.nonempty_samples.empty()) {
+			std::string list_text_winning_fmt;
+			LogicalType text_type = InferTypeFromSamples(summary.nonempty_samples, options, list_text_winning_fmt);
+			struct_fields.insert(struct_fields.begin(), make_pair(CompatMakeIdentifier(options.text_key), text_type));
+		}
+		if (!child_names.empty()) {
+			child_fields(struct_fields);
+			add_mixed_text_field(child_names, struct_fields);
+		}
+		if (!struct_fields.empty()) {
+			return LogicalType::LIST(LogicalType::STRUCT(struct_fields));
+		}
+		return LogicalType::LIST(XMLTypes::OpaqueType(options.opaque_type_name));
+	}
+
+	// Single complex element per record
+	if (!child_names.empty()) {
+		child_list_t<LogicalType> struct_fields;
+		for (const auto &attr_name : SummaryAttributeNames(summary, options, child_names)) {
+			struct_fields.push_back(make_pair(CompatMakeIdentifier(attr_name), LogicalType::VARCHAR));
+		}
+		child_fields(struct_fields);
+		add_mixed_text_field(child_names, struct_fields);
+		if (!struct_fields.empty()) {
+			return LogicalType::STRUCT(struct_fields);
+		}
+	}
+
+	// Text with attributes discovered across records
+	if (keep_attributes && !summary.attribute_names.empty()) {
+		child_list_t<LogicalType> struct_fields;
+		if (!summary.nonempty_samples.empty()) {
+			std::string text_winning_fmt;
+			LogicalType text_type = InferTypeFromSamples(summary.nonempty_samples, options, text_winning_fmt);
+			struct_fields.push_back(make_pair(CompatMakeIdentifier(options.text_key), text_type));
+		}
+		std::vector<std::string> sorted_attrs(summary.attribute_names.begin(), summary.attribute_names.end());
+		std::sort(sorted_attrs.begin(), sorted_attrs.end());
+		for (const auto &attr_name : sorted_attrs) {
+			struct_fields.push_back(make_pair(CompatMakeIdentifier(attr_name), LogicalType::VARCHAR));
+		}
+		return LogicalType::STRUCT(struct_fields);
+	}
+
+	return XMLTypes::OpaqueType(options.opaque_type_name);
+}
+
+XMLShapeAccumulator::XMLShapeAccumulator(const XMLSchemaOptions &options_p) : options(options_p) {
+	int effective_depth = options.max_depth;
+	if (effective_depth > 20 || effective_depth < 0) {
+		effective_depth = 20;
+	}
+	remaining_depth = effective_depth - 2;
+}
+
+// One instance of an element: its flags, attribute names, text samples and, while depth allows, its children
+void XMLShapeAccumulator::AddInstance(XMLShapeSummary &summary, xmlNodePtr node, int depth_left) {
+	const idx_t limit = XmlSampleLimit(options);
+	const idx_t instance = summary.instances_seen++;
+	for (xmlNodePtr child = node->children; child; child = child->next) {
+		if (child->type == XML_ELEMENT_NODE) {
+			summary.any_element_children = true;
+			break;
+		}
+	}
+	summary.any_attributes = summary.any_attributes || node->properties != nullptr;
+	if (options.attr_mode != "discard") {
+		for (xmlAttrPtr attr = node->properties; attr; attr = attr->next) {
+			if (!attr->name) {
+				continue;
+			}
+			std::string attr_name((const char *)attr->name);
+			if (options.namespaces == "strip") {
+				attr_name = XMLSchemaInference::StripNamespacePrefix(attr_name);
+			}
+			if (summary.attribute_seen.insert(attr_name).second) {
+				summary.attribute_names.push_back(attr_name);
+			}
+		}
+	}
+	const bool direct_text = HasDirectText(node);
+	summary.any_direct_text = summary.any_direct_text || direct_text;
+	if (summary.text_samples.size() < limit || summary.nonempty_samples.size() < limit ||
+	    (direct_text && summary.direct_text_samples.size() < limit)) {
+		std::string text = XMLSchemaInference::CleanNodeText(node, options.preserve_whitespace);
+		if (!text.empty()) {
+			const bool is_null = IsNullString(text, options);
+			if (summary.nonempty_samples.size() < limit) {
+				summary.nonempty_samples.push_back(text);
+			}
+			if (!is_null && direct_text && summary.direct_text_samples.size() < limit) {
+				summary.direct_text_samples.push_back(text);
+			}
+			if (!is_null && summary.text_samples.size() < limit) {
+				summary.text_samples.push_back(std::move(text));
+				summary.text_sample_has_attributes.push_back(node->properties != nullptr);
+			}
+		}
+	}
+	if (depth_left <= 0) {
+		return;
+	}
+	// GroupChildElements: names without case, the prefix cut under namespaces 'strip'
+	const bool strip = options.namespaces == "strip";
+	for (xmlNodePtr child = node->children; child; child = child->next) {
+		if (child->type != XML_ELEMENT_NODE) {
+			continue;
+		}
+		const char *name = (const char *)child->name;
+		if (strip) {
+			const char *colon = strchr(name, ':');
+			if (colon) {
+				name = colon + 1;
+			}
+		}
+		std::string key(name);
+		auto entry = summary.child_index.find(key);
+		idx_t group;
+		if (entry == summary.child_index.end()) {
+			group = summary.children.size();
+			summary.child_index.emplace(key, group);
+			summary.children.push_back(make_uniq<XMLShapeSummary>(key, false));
+			summary.child_last_parent.push_back(instance);
+			summary.child_count_in_parent.push_back(0);
+		} else {
+			group = entry->second;
+		}
+		if (summary.child_last_parent[group] != instance) {
+			summary.child_last_parent[group] = instance;
+			summary.child_count_in_parent[group] = 0;
+		}
+		auto &child_summary = *summary.children[group];
+		int count = ++summary.child_count_in_parent[group];
+		child_summary.occurrence_count = MaxValue<idx_t>(child_summary.occurrence_count, idx_t(count));
+		child_summary.repeats = child_summary.occurrence_count > 1;
+		AddInstance(child_summary, child, depth_left - 1);
+	}
+}
+
+idx_t XMLShapeAccumulator::TopLevelColumn(const std::string &name, bool is_attribute) {
+	std::string key = is_attribute ? "\x01" + name : name;
+	auto it = column_index.find(key);
+	if (it == column_index.end()) {
+		it = column_index.emplace(key, columns.size()).first;
+		columns.push_back(make_uniq<XMLShapeSummary>(name, is_attribute));
+		last_record.push_back(DConstants::INVALID_INDEX);
+		count_in_record.push_back(0);
+	}
+	return it->second;
+}
+
+// IdentifyColumns for one record
+void XMLShapeAccumulator::AddRecord(xmlNodePtr record) {
+	const idx_t record_idx = record_count++;
+	if (record_idx == 0) {
+		first_record_name = (const char *)record->name;
+		if (options.namespaces == "strip") {
+			first_record_name = XMLSchemaInference::StripNamespacePrefix(first_record_name);
+		}
+		record_local_name = XMLSchemaInference::StripNamespacePrefix((const char *)record->name);
+	}
+	if (remaining_depth < 0) {
+		return;
+	}
+	if (options.attr_mode != "discard") {
+		for (xmlAttrPtr attr = record->properties; attr; attr = attr->next) {
+			if (!attr->name) {
+				continue;
+			}
+			std::string attr_name((const char *)attr->name);
+			auto col_idx =
+			    TopLevelColumn(options.attr_mode == "prefixed" ? options.attr_prefix + attr_name : attr_name, true);
+			columns[col_idx]->occurrence_count++;
+		}
+	}
+	for (xmlNodePtr child = record->children; child; child = child->next) {
+		if (child->type != XML_ELEMENT_NODE) {
+			continue;
+		}
+		std::string element_name((const char *)child->name);
+		if (options.namespaces == "strip") {
+			element_name = XMLSchemaInference::StripNamespacePrefix(element_name);
+		}
+		auto col_idx = TopLevelColumn(element_name, false);
+		auto &col = *columns[col_idx];
+		col.occurrence_count++;
+		if (last_record[col_idx] != record_idx) {
+			last_record[col_idx] = record_idx;
+			count_in_record[col_idx] = 0;
+		}
+		if (++count_in_record[col_idx] > 1) {
+			col.repeats = true;
+		}
+		AddInstance(col, child, remaining_depth);
+	}
+}
+
+// InferSchemaFromDocument from the record identification on
+std::vector<XMLColumnInfo> XMLShapeAccumulator::Finish() {
+	std::vector<XMLColumnInfo> result;
+	if (record_count == 0) {
+		return result;
+	}
+	if (remaining_depth < 0) {
+		result.emplace_back(first_record_name, XMLTypes::OpaqueType(options.opaque_type_name), false, "", 1.0);
+		return result;
+	}
+	// IdentifyColumns: under attr_mode 'columns' an attribute named like a child element takes attr_prefix
+	if (options.attr_mode == "columns" && !options.attr_prefix.empty()) {
+		for (auto &col : columns) {
+			if (col->is_attribute && column_index.count(col->name)) {
+				col->name = options.attr_prefix + col->name;
+			}
+		}
+	}
+	std::vector<std::string> ancestors;
+	if (!options.force_list.empty()) {
+		ancestors.push_back(record_local_name);
+	}
+	constexpr int64_t max_exact = int64_t(1) << 53;
+	for (auto &col : columns) {
+		std::string winning_fmt;
+		LogicalType col_type =
+		    XMLSchemaInference::InferSummaryType(*col, ancestors, remaining_depth, options, winning_fmt);
+		double confidence = static_cast<double>(col->occurrence_count) / record_count;
+		XMLColumnInfo col_info(col->name, col_type, col->is_attribute, "", confidence);
+		col_info.winning_datetime_format = winning_fmt;
+		if (col_type.id() == LogicalTypeId::BIGINT) {
+			// SampledIntegersFitDouble: its sample is the leaf sample
+			bool fits = true;
+			for (const auto &text : col->text_samples) {
+				int64_t value;
+				if (!TryCast::Operation(string_t(text), value, true) || value > max_exact || value < -max_exact) {
+					fits = false;
+					break;
+				}
+			}
+			col_info.integers_fit_double = fits;
+		}
+		result.push_back(std::move(col_info));
+	}
+	if (result.empty()) {
+		result.emplace_back("content", LogicalType::VARCHAR, false, "", 1.0);
+	}
+	return result;
+}
+
 std::vector<ElementPattern> XMLSchemaInference::AnalyzeDocumentStructure(const std::string &xml_content,
                                                                          const XMLSchemaOptions &options) {
 	XMLDocRAII xml_doc(xml_content);
