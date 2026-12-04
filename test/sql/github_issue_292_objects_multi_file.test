@@ -1,8 +1,9 @@
 # name: test/sql/github_issue_292_objects_multi_file.test
-# description: read_xml_objects / read_html_objects read files through DuckDB's multi-file reader, as
-#              read_json_objects does (issue #292, stage 1). Each parity case compares with read_json_objects
-#              on a twin tree, so a drift in either reader fails here.
+# description: read_xml_objects / read_html_objects on DuckDB's multi-file reader (issue #292, stage 1)
 # group: [sql]
+
+# The readers read files as read_json_objects does. Each parity case compares with read_json_objects
+# on a twin tree, so a drift in either reader fails here.
 
 require webbed
 
@@ -66,6 +67,30 @@ SELECT column_name FROM (DESCRIBE SELECT * FROM read_xml_objects('{TEST_DIR}/i29
 ----
 xml
 src
+
+# Parity: filename := 'src' gives the same column list as read_json_objects, with hive columns on
+query I
+SELECT (FROM layout('DESCRIBE SELECT * FROM read_xml_objects(''{TEST_DIR}/i292_tree/*/*.xml'', filename := ''src'')'))
+     = (FROM layout('DESCRIBE SELECT * FROM read_json_objects(''{TEST_DIR}/i292_tree/*/*.json'', filename := ''src'')'));
+----
+true
+
+query I
+SELECT (FROM layout('DESCRIBE SELECT * FROM read_xml_objects(''{TEST_DIR}/i292_tree/*/*.xml'', filename := ''src'')'));
+----
+[data, src, year]
+
+# Parity: the string 'true' is a column name, not a flag; read_json_objects does the same
+query I
+SELECT (FROM layout('DESCRIBE SELECT * FROM read_xml_objects(''{TEST_DIR}/i292_tree/*/*.xml'', filename := ''true'')'))
+     = (FROM layout('DESCRIBE SELECT * FROM read_json_objects(''{TEST_DIR}/i292_tree/*/*.json'', filename := ''true'')'));
+----
+true
+
+query I
+SELECT (FROM layout('DESCRIBE SELECT * FROM read_xml_objects(''{TEST_DIR}/i292_tree/*/*.xml'', filename := ''true'')'));
+----
+[data, true, year]
 
 # -----------------------------------------------------------------------------
 # Hive columns are added by default; hive_partitioning := false is the way back
