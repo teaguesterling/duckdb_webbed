@@ -54,6 +54,10 @@ Performance in the readers. A query that returned rows returns the same rows.
   change: to get the error back, read the column. The DOM or SAX parse and bind-time schema inference still read the whole
   document. On a 50-column file of 200,000 records, a one-column read took 8.1 s against 12.1 s
   before (DOM, explicit ``columns``) and 6.1 s against 10.1 s (SAX), median of 3 runs.
+- DOM schema inference finds columns and their shape with one pass over the records (#291). It
+  used to build a string key and a hash map for every child of every record, then visit every
+  instance of every column again. On the same file, binding an inferred read took 10.0 s against
+  15.0 s, and a one-column read 21.4 s against 26.6 s, median of 3 runs.
 
 v2.16.0 (Current)
 -----------------

@@ -384,73 +384,101 @@ std::vector<ColumnAnalysis> XMLSchemaInference::IdentifyColumns(const std::vecto
                                                                 const XMLSchemaOptions &options) {
 	std::vector<ColumnAnalysis> columns;
 	std::unordered_map<std::string, size_t> column_index;
+	// libxml2 interns element and attribute names in the document's dictionary, so one name pointer always
+	// spells one name. Looking a column up by that pointer skips building and hashing a string for every
+	// child of every record, which was most of this function's time on a large file (#291).
+	std::unordered_map<const xmlChar *, size_t> element_by_name;
+	std::unordered_map<const xmlChar *, size_t> attribute_by_name;
+	// Per column: the last record it was seen in, and how often in that record (an attribute cannot repeat)
+	std::vector<idx_t> last_record;
+	std::vector<int> count_in_record;
+	const bool strip = options.namespaces == "strip";
+	const bool keep_attributes = options.attr_mode != "discard";
+	const bool prefixed = options.attr_mode == "prefixed";
 
 	// Attributes and elements are keyed apart, so <row id="r1"><id>5</id> keeps both values; a clash
 	// is renamed below. '\x01' cannot occur in an XML name.
-	auto get_column = [&](const std::string &column_name, bool is_attribute) -> ColumnAnalysis & {
+	auto get_column = [&](const std::string &column_name, bool is_attribute) -> size_t {
 		std::string key = is_attribute ? "\x01" + column_name : column_name;
 		auto it = column_index.find(key);
 		if (it == column_index.end()) {
 			it = column_index.emplace(key, columns.size()).first;
 			columns.emplace_back(column_name, is_attribute);
+			last_record.push_back(DConstants::INVALID_INDEX);
+			count_in_record.push_back(0);
 		}
-		return columns[it->second];
+		return it->second;
 	};
 
-	// Iterate through each record element
-	for (xmlNodePtr record : record_elements) {
-		// Track what columns appear in THIS record
-		std::unordered_map<std::string, int> columns_in_this_record;
+	for (idx_t record_idx = 0; record_idx < record_elements.size(); record_idx++) {
+		xmlNodePtr record = record_elements[record_idx];
 
 		// 1. Extract attributes from the record element itself
-		if (options.attr_mode != "discard") {
+		if (keep_attributes) {
 			for (xmlAttrPtr attr = record->properties; attr; attr = attr->next) {
-				if (attr->name) {
-					std::string attr_name((const char *)attr->name);
-
-					// Apply attribute naming based on attr_mode
-					std::string column_name;
-					if (options.attr_mode == "prefixed") {
-						column_name = options.attr_prefix + attr_name;
-					} else {
-						// "columns" mode - use attribute name directly
-						column_name = attr_name;
-					}
-
-					auto &col = get_column(column_name, true);
-					col.instances.push_back(record); // Store record node for attribute access
-					col.occurrence_count++;
+				if (!attr->name) {
+					continue;
 				}
+				size_t col_idx;
+				auto cached = attribute_by_name.find(attr->name);
+				if (cached != attribute_by_name.end()) {
+					col_idx = cached->second;
+				} else {
+					// "prefixed" mode prepends attr_prefix; "columns" mode uses the attribute name directly
+					std::string attr_name((const char *)attr->name);
+					col_idx = get_column(prefixed ? options.attr_prefix + attr_name : attr_name, true);
+					attribute_by_name.emplace(attr->name, col_idx);
+				}
+				auto &col = columns[col_idx];
+				col.instances.push_back(record); // Store record node for attribute access
+				col.occurrence_count++;
 			}
 		}
 
 		// 2. Extract child elements (these become columns)
 		// IMPORTANT: Only look at immediate children, do NOT recurse
 		for (xmlNodePtr child = record->children; child; child = child->next) {
-			if (child->type == XML_ELEMENT_NODE) {
+			if (child->type != XML_ELEMENT_NODE) {
+				continue;
+			}
+			size_t col_idx;
+			auto cached = element_by_name.find(child->name);
+			if (cached != element_by_name.end()) {
+				col_idx = cached->second;
+			} else {
 				std::string element_name((const char *)child->name);
-
-				// Strip namespace prefix if configured
-				if (options.namespaces == "strip") {
+				if (strip) {
 					element_name = StripNamespacePrefix(element_name);
 				}
-
-				auto &col = get_column(element_name, false);
-				col.instances.push_back(child);
-				col.occurrence_count++;
-				columns_in_this_record[element_name]++;
+				col_idx = get_column(element_name, false);
+				element_by_name.emplace(child->name, col_idx);
 			}
-		}
-
-		// Check if any element appeared multiple times in this record (an attribute cannot repeat)
-		for (const auto &pair : columns_in_this_record) {
-			if (pair.second > 1) {
-				auto idx_it = column_index.find(pair.first);
-				if (idx_it != column_index.end()) {
-					columns[idx_it->second].repeats_in_record = true;
+			auto &col = columns[col_idx];
+			col.instances.push_back(child);
+			col.occurrence_count++;
+			// Visiting the instance here, in document order, costs far less than a later pass per column
+			if (!col.any_element_children) {
+				for (xmlNodePtr grandchild = child->children; grandchild; grandchild = grandchild->next) {
+					if (grandchild->type == XML_ELEMENT_NODE) {
+						col.any_element_children = true;
+						break;
+					}
 				}
 			}
+			col.any_attributes = col.any_attributes || child->properties != nullptr;
+			if (last_record[col_idx] != record_idx) {
+				last_record[col_idx] = record_idx;
+				count_in_record[col_idx] = 0;
+			}
+			if (++count_in_record[col_idx] > 1) {
+				col.repeats_in_record = true;
+			}
 		}
+	}
+
+	// An attribute column's instances are its records, which the flags above do not describe
+	for (auto &col : columns) {
+		col.instance_flags_known = !col.is_attribute;
 	}
 
 	// attr_mode='columns' names an attribute column after the attribute. When a child element has the
@@ -678,7 +706,25 @@ LogicalType XMLSchemaInference::InferColumnType(const ColumnAnalysis &column, in
 	std::vector<std::string> sample_values;
 	std::vector<std::string> text_samples; // Text samples collected even from elements with attributes
 
+	// The samples below matter only when every instance is a leaf. When IdentifyColumns already knows
+	// whether one has a child element or an attribute, the loop can skip every instance (a child element)
+	// or stop once the sample is full, instead of visiting every instance to learn those two facts.
+	bool skip_instances = false;
+	bool stop_when_sampled = false;
+	if (column.instance_flags_known) {
+		if (column.any_element_children) {
+			all_leaf = false;
+			skip_instances = true;
+		} else {
+			stop_when_sampled = true;
+			all_leaf = !(options.attr_mode != "discard" && column.any_attributes);
+		}
+	}
+
 	for (xmlNodePtr node : column.instances) {
+		if (skip_instances || (stop_when_sampled && text_samples.size() >= XmlSampleLimit(options))) {
+			break;
+		}
 		bool has_child_elements = false;
 		bool has_attributes = false;
 

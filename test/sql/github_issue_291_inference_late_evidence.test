@@ -1,0 +1,47 @@
+# name: test/sql/github_issue_291_inference_late_evidence.test
+# description: Issue 291 - DOM inference learns whether a column's instances have child elements or attributes while it collects them, and then samples only sample_size values. Those two facts must still come from every instance, not from the sample. The fixture puts each deciding fact in the last of three records, and sample_size := 1 samples only the first.
+# group: [sql]
+
+require webbed
+
+# The expected types and rows are what inference returned before #291 changed it.
+# b: a child element in the last record only makes a STRUCT (with #text for the
+#    plain-text records), not VARCHAR.
+# c: an attribute in the last record only makes STRUCT(#text, unit), not INTEGER.
+# d: a repeat in the last record only makes a LIST.
+# e: an empty instance in the last record stays VARCHAR.
+# id: a record attribute seen only in the last record is still a column.
+query II
+SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM read_xml('test/xml/late_shape_evidence.xml', record_element := 'r', sample_size := 1));
+----
+a	INTEGER
+b	STRUCT("#text" VARCHAR, "inner" VARCHAR)
+c	STRUCT("#text" INTEGER, unit VARCHAR)
+d	VARCHAR[]
+e	VARCHAR
+id	VARCHAR
+
+query IIIIII
+SELECT * FROM read_xml('test/xml/late_shape_evidence.xml', record_element := 'r', sample_size := 1) ORDER BY a;
+----
+1	{'#text': x, 'inner': NULL}	{'#text': 2, 'unit': NULL}	[t]	p	NULL
+2	{'#text': y, 'inner': NULL}	{'#text': 3, 'unit': NULL}	[u]	q	NULL
+3	{'#text': z, 'inner': z}	{'#text': 4, 'unit': kg}	[v, w]	NULL	9
+
+# With attr_mode := 'discard' an attribute does not make an element complex, so c is
+# a plain INTEGER even though its last instance has one.
+query II
+SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM read_xml('test/xml/late_shape_evidence.xml', record_element := 'r', sample_size := 1, attr_mode := 'discard'));
+----
+a	INTEGER
+b	STRUCT("#text" VARCHAR, "inner" VARCHAR)
+c	INTEGER
+d	VARCHAR[]
+e	VARCHAR
+
+query IIIII
+SELECT * FROM read_xml('test/xml/late_shape_evidence.xml', record_element := 'r', sample_size := 1, attr_mode := 'discard') ORDER BY a;
+----
+1	{'#text': x, 'inner': NULL}	2	[t]	p
+2	{'#text': y, 'inner': NULL}	3	[u]	q
+3	{'#text': z, 'inner': z}	4	[v, w]	NULL

@@ -239,6 +239,11 @@ struct ColumnAnalysis {
 	int occurrence_count;               // Total times this appears
 	bool repeats_in_record;             // True if any record has multiple instances
 	std::vector<std::string> ancestors; // Record element, then each element down to this one's parent
+	//! Set when the two flags below were filled while the instances were collected, so InferColumnType
+	//! need not visit every instance again to learn them
+	bool instance_flags_known = false;
+	bool any_element_children = false; // Some instance has a child element
+	bool any_attributes = false;       // Some instance has an attribute
 
 	ColumnAnalysis(const std::string &name, bool is_attribute = false)
 	    : name(name), is_attribute(is_attribute), occurrence_count(0), repeats_in_record(false) {
