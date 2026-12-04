@@ -98,11 +98,17 @@ Read XML files with automatic schema inference.
    * - ``streaming``
      - BOOLEAN
      - Enable SAX streaming for files exceeding ``maximum_file_size`` (default: true). SAX mode only supports simple tag names for ``record_element``. Not available for HTML.
+   * - ``schema``, ``column_statistics``
+     - MAP
+     - From DuckDB's multi-file reader, as in ``read_json``
+   * - ``file_row_number``
+     - BOOLEAN
+     - From DuckDB's multi-file reader. ``true`` is an error (``The file_row_number option is not supported by this reader``), as in ``read_json``
 
 The files are read through DuckDB's multi-file reader, as in ``read_json``. The output has the
 inferred columns, then ``filename`` if requested, then one column for each hive key. A query can
-also select ``filename`` without the parameter. ``read_html`` takes the same parameters, except
-``streaming``.
+also select ``filename`` without the parameter. ``pattern`` also takes a ``VARIANT`` that holds a
+path, as in ``read_json``. ``read_html`` takes the same parameters, except ``streaming``.
 
 **Examples:**
 

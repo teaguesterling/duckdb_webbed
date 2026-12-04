@@ -4,6 +4,8 @@ Changelog
 Unreleased
 ----------
 
+webbed v2.17.0 needs DuckDB v2.0 or later (#292). Users on DuckDB v1.5 stay on webbed v2.16.x.
+
 Output change in ``read_xml_objects`` and ``read_html_objects`` (#292). The two readers read
 files through DuckDB's multi-file reader, as ``read_json_objects`` does.
 
@@ -56,6 +58,10 @@ New parameters in ``read_xml`` and ``read_html``.
   select the ``filename`` column without the parameter.
 - ``hive_partitioning``, ``hive_types``, ``hive_types_autocast`` and ``allow_empty`` work as in
   ``read_json``.
+- ``schema``, ``file_row_number`` and ``column_statistics`` come from DuckDB's multi-file reader
+  and work as in ``read_json``. ``file_row_number := true`` raises ``The file_row_number option
+  is not supported by this reader``, as in ``read_json``.
+- The path argument also takes a ``VARIANT`` that holds a path, as in ``read_json``.
 
 Error changes in ``read_xml`` and ``read_html``. No query results change.
 
