@@ -1,0 +1,56 @@
+# name: test/sql/github_issue_292_wrapper_parameters.test
+# description: read_xml takes schema, file_row_number and column_statistics from DuckDB's multi-file reader, as read_json does (issue #292)
+# group: [sql]
+
+# DuckDB's multi-file reader adds these parameters to every reader it wraps. Each case compares read_xml
+# with read_json on twin files, so a drift in either reader, or a change in the multi-file reader, fails here.
+
+require webbed
+
+require json
+
+statement ok
+PRAGMA threads=1;
+
+statement ok
+COPY (SELECT '<r><item><v>1</v></item><item><v>2</v></item></r>') TO '{TEST_DIR}/i292w.xml' (FORMAT csv, HEADER false, QUOTE '');
+
+statement ok
+COPY (SELECT * FROM (VALUES (1), (2)) t(v)) TO '{TEST_DIR}/i292w.json' (FORMAT json);
+
+# -----------------------------------------------------------------------------
+# file_row_number: neither reader supports it, and both say so in the same words
+# -----------------------------------------------------------------------------
+statement error
+SELECT * FROM read_xml('{TEST_DIR}/i292w.xml', record_element := 'item', file_row_number := true);
+----
+Binder Error: The file_row_number option is not supported by this reader
+
+statement error
+SELECT * FROM read_json('{TEST_DIR}/i292w.json', file_row_number := true);
+----
+Binder Error: The file_row_number option is not supported by this reader
+
+# -----------------------------------------------------------------------------
+# column_statistics: accepted, and the rows do not change
+# -----------------------------------------------------------------------------
+query I
+SELECT list(v ORDER BY v) FROM read_xml('{TEST_DIR}/i292w.xml', record_element := 'item', column_statistics := MAP {'v': MAP {'min': 1}})
+UNION ALL
+SELECT list(v ORDER BY v) FROM read_json('{TEST_DIR}/i292w.json', column_statistics := MAP {'v': MAP {'min': 1}});
+----
+[1, 2]
+[1, 2]
+
+# -----------------------------------------------------------------------------
+# schema: a field-id map binds the same columns and rows on both readers. No field id matches the
+# files' columns, so v takes its default, NULL.
+# -----------------------------------------------------------------------------
+query II
+SELECT 'xml', list(v) FROM read_xml('{TEST_DIR}/i292w.xml', record_element := 'item', schema := MAP {1: {name: 'v', type: 'VARCHAR', default_value: NULL}})
+UNION ALL
+SELECT 'json', list(v) FROM read_json('{TEST_DIR}/i292w.json', schema := MAP {1: {name: 'v', type: 'VARCHAR', default_value: NULL}})
+ORDER BY 1;
+----
+json	[NULL, NULL]
+xml	[NULL, NULL]
