@@ -208,6 +208,20 @@ SELECT id FROM read_xml('{TEST_DIR}/rp_dtd_nil.xml', record_element := '/root/gr
 ----
 1
 
+# An xsi:nil value written as an entity reference reads as its expansion
+statement ok
+COPY (SELECT '<!DOCTYPE root [<!ENTITY t "true">]><root xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><group xsi:nil="&t;"><item><id>1</id></item></group><group><item><id>2</id></item></group></root>') TO '{TEST_DIR}/rp_ent_nil.xml' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\x01');
+
+query I
+SELECT id FROM read_xml('{TEST_DIR}/rp_ent_nil.xml', record_element := '/root/group/item');
+----
+2
+
+query I
+SELECT id FROM read_xml('{TEST_DIR}/rp_ent_nil.xml', record_element := '/root/group/item', maximum_file_size := 10);
+----
+2
+
 # An expression SAX cannot stream still needs the file to fit
 statement error
 SELECT * FROM read_xml('{TEST_DIR}/rp_plain.xml', record_element := '/root/item[id=2]', maximum_file_size := 10);
