@@ -4,7 +4,7 @@
 
 require webbed
 
-# The fixture is 869 bytes, so maximum_file_size := 200 puts it over the limit.
+# The fixture is 863 bytes, so maximum_file_size := 200 puts it over the limit.
 
 # =============================================================================
 # read_xml streams the file and returns the DOM read's rows
@@ -12,20 +12,20 @@ require webbed
 
 query IIIIII
 SELECT alim_code, const_code, teneur, min.missing = ' ', code_confiance, source_code
-FROM read_xml('test/xml/github_issue_285_ciqual.xml', maximum_file_size := 200)
+FROM read_xml('test/xml/github_issue_285_records.xml', maximum_file_size := 200)
 ORDER BY const_code;
 ----
-1000	327	1140	true	D	444
-1000	328	274	true	D	444
-1001	400	trace	true	C	12
+7310	105	88	true	A	31
+7310	112	2045	true	B	31
+7322	118	nd	true	C	57
 
 query I
 SELECT count(*) FROM (
-    (SELECT * FROM read_xml('test/xml/github_issue_285_ciqual.xml')
-     EXCEPT ALL SELECT * FROM read_xml('test/xml/github_issue_285_ciqual.xml', maximum_file_size := 200))
+    (SELECT * FROM read_xml('test/xml/github_issue_285_records.xml')
+     EXCEPT ALL SELECT * FROM read_xml('test/xml/github_issue_285_records.xml', maximum_file_size := 200))
     UNION ALL
-    (SELECT * FROM read_xml('test/xml/github_issue_285_ciqual.xml', maximum_file_size := 200)
-     EXCEPT ALL SELECT * FROM read_xml('test/xml/github_issue_285_ciqual.xml')));
+    (SELECT * FROM read_xml('test/xml/github_issue_285_records.xml', maximum_file_size := 200)
+     EXCEPT ALL SELECT * FROM read_xml('test/xml/github_issue_285_records.xml')));
 ----
 0
 
@@ -34,17 +34,17 @@ SELECT count(*) FROM (
 # =============================================================================
 
 statement error
-SELECT * FROM read_xml_objects('test/xml/github_issue_285_ciqual.xml', maximum_file_size := 200);
+SELECT * FROM read_xml_objects('test/xml/github_issue_285_records.xml', maximum_file_size := 200);
 ----
 exceeds maximum size limit (200 bytes); raise it with the maximum_file_size parameter
 
 statement error
-SELECT * FROM read_xml('test/xml/github_issue_285_ciqual.xml', maximum_file_size := 200, streaming := false);
+SELECT * FROM read_xml('test/xml/github_issue_285_records.xml', maximum_file_size := 200, streaming := false);
 ----
 raise it with the maximum_file_size parameter
 
 # Raising the limit, as the error says, reads the file
 query I
-SELECT count(*) FROM read_xml_objects('test/xml/github_issue_285_ciqual.xml', maximum_file_size := 1000);
+SELECT count(*) FROM read_xml_objects('test/xml/github_issue_285_records.xml', maximum_file_size := 1000);
 ----
 1

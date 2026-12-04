@@ -1,0 +1,30 @@
+﻿<?xml version="1.0" encoding="utf-8" ?>
+<TABLE>
+   <COMPO>
+      <alim_code> 7310 </alim_code>
+      <const_code> 105 </const_code>
+      <teneur> 88 </teneur>
+      <min missing=" " />
+      <max missing=" " />
+      <code_confiance> A </code_confiance>
+      <source_code> 31 </source_code>
+   </COMPO>
+   <COMPO>
+      <alim_code> 7310 </alim_code>
+      <const_code> 112 </const_code>
+      <teneur> 2045 </teneur>
+      <min missing=" " />
+      <max missing=" " />
+      <code_confiance> B </code_confiance>
+      <source_code> 31 </source_code>
+   </COMPO>
+   <COMPO>
+      <alim_code> 7322 </alim_code>
+      <const_code> 118 </const_code>
+      <teneur> nd </teneur>
+      <min missing=" " />
+      <max missing=" " />
+      <code_confiance> C </code_confiance>
+      <source_code> 57 </source_code>
+   </COMPO>
+</TABLE>

@@ -46,7 +46,7 @@ Read XML files with automatic schema inference.
      - Element names or paths that should always be LIST type (see :ref:`force-list-paths`)
    * - ``auto_detect``
      - BOOLEAN
-     - Accepted for compatibility with DuckDB's other readers, and ignored. To skip inference, use ``inference_mode := 'none'``
+     - Accepted for compatibility with DuckDB's other readers, and ignored. To skip inference, use ``inference_mode := 'none'``. ``auto_detect := true`` with ``inference_mode := 'none'`` raises a Binder Error
    * - ``max_depth``
      - INTEGER
      - Maximum nesting depth to parse (default: 10)
@@ -233,7 +233,7 @@ Parse XML string with automatic schema inference.
      - Element names or paths that should always be LIST type (see :ref:`force-list-paths`)
    * - ``auto_detect``
      - BOOLEAN
-     - Accepted for compatibility with DuckDB's other readers, and ignored. To skip inference, use ``inference_mode := 'none'``
+     - Accepted for compatibility with DuckDB's other readers, and ignored. To skip inference, use ``inference_mode := 'none'``. ``auto_detect := true`` with ``inference_mode := 'none'`` raises a Binder Error
    * - ``max_depth``
      - INTEGER
      - Maximum nesting depth to parse (default: 10)
