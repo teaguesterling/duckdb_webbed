@@ -127,6 +127,12 @@ SELECT * FROM parse_html('<html><body><p>x</p></body></html>', record_element :=
 ----
 parse_html: record_element 'table' matched no element in the document, whose root element is <html>.
 
+# A document with no root element says so, rather than naming an empty one
+statement error
+SELECT * FROM parse_html('', record_element := 'table');
+----
+parse_html: record_element 'table' matched no element in the document, which has no root element.
+
 query I
 SELECT count(*) FROM parse_html('<html><body><p>x</p></body></html>', record_element := 'table', columns := {'td': 'VARCHAR'});
 ----
