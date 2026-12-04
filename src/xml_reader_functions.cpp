@@ -17,6 +17,7 @@
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/common/multi_file/multi_file_reader.hpp"
+#include "duckdb/common/multi_file/table_function_multi_file.hpp"
 #include "duckdb/function/scalar/strftime_format.hpp"
 #include "duckdb/parallel/task_executor.hpp"
 #include "duckdb/parallel/task_scheduler.hpp"
@@ -649,84 +650,6 @@ static void CheckRecordElementMatched(const std::vector<FileInferenceResult> &re
 // Internal Unified Functions (used by both XML and HTML)
 // =============================================================================
 
-unique_ptr<FunctionData> XMLReaderFunctions::ReadDocumentObjectsBind(ClientContext &context,
-                                                                     TableFunctionBindInput &input,
-                                                                     vector<LogicalType> &return_types,
-                                                                     vector<CompatName> &names, ParseMode mode) {
-	auto result = make_uniq<XMLReadFunctionData>();
-	RejectNullBooleanParameters(input.named_parameters);
-	result->parse_mode = mode;
-
-	// Get file pattern(s) from first argument
-	const char *function_name = (mode == ParseMode::HTML) ? "read_html_objects" : "read_xml_objects";
-	if (input.inputs.empty()) {
-		throw InvalidInputException("%s requires at least one argument (file pattern or array of file patterns)",
-		                            function_name);
-	}
-
-	vector<string> file_patterns;
-
-	// Handle both single string and array of strings
-	const auto &first_input = input.inputs[0];
-	if (first_input.type().id() == LogicalTypeId::VARCHAR) {
-		// Single file pattern
-		file_patterns.push_back(first_input.ToString());
-	} else if (first_input.type().id() == LogicalTypeId::LIST) {
-		// Array of file patterns
-		auto &list_children = ListValue::GetChildren(first_input);
-		for (const auto &child : list_children) {
-			if (child.IsNull()) {
-				throw InvalidInputException("%s cannot process NULL file patterns", function_name);
-			}
-			if (child.type().id() != LogicalTypeId::VARCHAR) {
-				throw InvalidInputException("%s array parameter must contain only strings", function_name);
-			}
-			file_patterns.push_back(child.ToString());
-		}
-	} else {
-		throw InvalidInputException("%s first argument must be a string or array of strings", function_name);
-	}
-
-	auto &fs = FileSystem::GetFileSystem(context);
-	auto ignore_errors = FindNamedParameter(input.named_parameters, "ignore_errors");
-	result->files = ExpandFilePatterns(fs, file_patterns, ignore_errors && ignore_errors->GetValue<bool>());
-
-	if (result->files.empty()) {
-		string pattern_str = file_patterns.size() == 1 ? file_patterns[0] : "provided patterns";
-		throw InvalidInputException("No files found matching pattern: %s", pattern_str);
-	}
-
-	// Handle optional parameters
-	for (auto &kv : input.named_parameters) {
-		if (kv.first == "ignore_errors") {
-			result->ignore_errors = kv.second.GetValue<bool>();
-		} else if (kv.first == "maximum_file_size") {
-			result->max_file_size = MaximumFileSizeParameter(kv.second);
-		} else if (kv.first == "compression") {
-			result->compression = kv.second.ToString();
-		} else if (kv.first == "filename") {
-			result->include_filename = kv.second.GetValue<bool>();
-		}
-	}
-
-	// Set return schema based on filename parameter and mode
-	if (result->include_filename) {
-		return_types.push_back(LogicalType::VARCHAR); // filename
-		names.push_back("filename");
-	}
-
-	// Return appropriate type based on mode
-	if (mode == ParseMode::HTML) {
-		return_types.push_back(XMLTypes::HTMLType());
-		names.push_back("html");
-	} else {
-		return_types.push_back(XMLTypes::XMLType());
-		names.push_back("xml");
-	}
-
-	return std::move(result);
-}
-
 unique_ptr<GlobalTableFunctionState> XMLReaderFunctions::ReadDocumentInit(ClientContext &context,
                                                                           TableFunctionInitInput &input) {
 	auto result = make_uniq<XMLReadGlobalState>();
@@ -1117,102 +1040,150 @@ static void CheckObjectsFileIsUTF8(const string &content, const string &filename
 	    filename, is_html ? "read_html_objects" : "read_xml_objects", is_html ? "read_html" : "read_xml");
 }
 
-void XMLReaderFunctions::ReadDocumentObjectsFunction(ClientContext &context, TableFunctionInput &data_p,
-                                                     DataChunk &output) {
-	auto &bind_data = data_p.bind_data->Cast<XMLReadFunctionData>();
-	auto &gstate = data_p.global_state->Cast<XMLReadGlobalState>();
-	auto &lstate = data_p.local_state->Cast<XMLReadLocalState>();
+// =============================================================================
+// read_xml_objects / read_html_objects: one file per call of the single-file function below, wrapped into a
+// multi-file function by DuckDB's TableFunctionMultiFileWrapper, as read_json_objects is (issue #292). The wrapper
+// owns globbing, filename, hive partitioning, union_by_name and allow_empty; this function reads one file.
+// =============================================================================
 
-	auto &fs = FileSystem::GetFileSystem(context);
-	idx_t output_idx = 0;
-	const bool is_html = (bind_data.parse_mode == ParseMode::HTML);
+struct ReadObjectsFileGlobalState : public GlobalTableFunctionState {
+	//! The output position of the xml/html column, when the query reads it (projection pushdown)
+	optional_idx data_column;
+	bool done = false;
+};
 
-	// _objects yields exactly one row (the whole document) per file. Under multi-file
-	// parallelism each worker claims one file, emits its single row as one chunk, and tags it
-	// with the file's batch index so output stays in glob order.
-	while (output_idx < STANDARD_VECTOR_SIZE) {
-		if (!lstate.have_file) {
-			idx_t claimed = gstate.ClaimNextFile();
-			if (claimed == DConstants::INVALID_INDEX) {
-				break; // no more work for this worker
-			}
-			lstate.file_index = claimed;
-			lstate.current_filename = gstate.files[claimed];
-			lstate.chunk_counter = 0;
-			lstate.have_file = true;
+static unique_ptr<FunctionData> ReadObjectsFileBind(ClientContext &context, TableFunctionBindInput &input,
+                                                    vector<LogicalType> &return_types, vector<CompatName> &names,
+                                                    ParseMode mode) {
+	auto result = make_uniq<XMLReadFunctionData>();
+	RejectNullBooleanParameters(input.named_parameters);
+	result->parse_mode = mode;
+	result->files.push_back(TableFunctionFileBindInput::GetFile(input).path);
+	for (auto &kv : input.named_parameters) {
+		if (kv.first == "ignore_errors") {
+			result->ignore_errors = kv.second.GetValue<bool>();
+		} else if (kv.first == "maximum_file_size") {
+			result->max_file_size = MaximumFileSizeParameter(kv.second);
+		} else if (kv.first == "compression") {
+			result->compression = kv.second.ToString();
 		}
-		const auto &filename = lstate.current_filename;
-		bool emitted = false;
-
-		try {
-			string content;
-			if (!ReadXMLFile(*OpenXMLFile(fs, filename, bind_data.compression), bind_data.max_file_size, content)) {
-				if (!bind_data.ignore_errors) {
-					throw InvalidInputException("File %s exceeds maximum size limit (%llu bytes); "
-					                            "raise it with the maximum_file_size parameter",
-					                            filename, bind_data.max_file_size);
-				}
-				// Skip this file (fall through to claim the next one)
-			} else {
-				bool valid = true;
-				// Validate content based on mode
-				if (is_html) {
-					// HTML mode: be lenient, allow empty files
-					if (content.empty()) {
-						if (bind_data.ignore_errors) {
-							valid = false; // Skip empty file
-						} else {
-							content = "<html></html>"; // Minimal valid HTML
-						}
-					}
-				} else {
-					// XML mode: strict validation
-					XMLParseFailure failure;
-					auto validity = XMLUtils::CheckXML(content, &failure, filename.c_str());
-					if (validity == XMLValidity::ResourceError) {
-						ThrowLibxmlOutOfMemory(filename);
-					}
-					if (validity != XMLValidity::Valid) {
-						if (bind_data.ignore_errors) {
-							valid = false; // Skip this invalid file
-						} else {
-							ThrowXMLParseError(filename, failure);
-						}
-					}
-				}
-
-				if (valid) {
-					CheckObjectsFileIsUTF8(content, filename, true);
-					// Set output values based on schema
-					idx_t col_idx = 0;
-					if (bind_data.include_filename) {
-						output.data[col_idx++].SetValue(output_idx, Value(filename));
-					}
-					output.data[col_idx++].SetValue(output_idx, Value(content));
-					output_idx++;
-					emitted = true;
-				}
-			}
-		} catch (const OutOfMemoryException &) {
-			throw;
-		} catch (const Exception &e) {
-			if (!bind_data.ignore_errors) {
-				throw;
-			}
-			// Skip this file and continue
-		}
-
-		// This file is fully handled; claim the next on the following call.
-		lstate.have_file = false;
-		if (emitted) {
-			lstate.last_batch_index = (lstate.file_index << XMLReadLocalState::FILE_SHIFT) | lstate.chunk_counter;
-			lstate.chunk_counter++;
-			break; // one file (one row) per chunk keeps batch indices ordered
-		}
-		// Skipped file produced no row: keep claiming without returning an empty chunk.
 	}
+	if (mode == ParseMode::HTML) {
+		return_types.push_back(XMLTypes::HTMLType());
+		names.push_back("html");
+	} else {
+		return_types.push_back(XMLTypes::XMLType());
+		names.push_back("xml");
+	}
+	return std::move(result);
+}
 
-	CompatSetOutputCardinality(output, output_idx);
+static unique_ptr<FunctionData> ReadXMLObjectsFileBind(ClientContext &context, TableFunctionBindInput &input,
+                                                       vector<LogicalType> &return_types, vector<CompatName> &names) {
+	return ReadObjectsFileBind(context, input, return_types, names, ParseMode::XML);
+}
+
+static unique_ptr<FunctionData> ReadHTMLObjectsFileBind(ClientContext &context, TableFunctionBindInput &input,
+                                                        vector<LogicalType> &return_types, vector<CompatName> &names) {
+	return ReadObjectsFileBind(context, input, return_types, names, ParseMode::HTML);
+}
+
+static unique_ptr<GlobalTableFunctionState> ReadObjectsFileInit(ClientContext &context, TableFunctionInitInput &input) {
+	auto result = make_uniq<ReadObjectsFileGlobalState>();
+	// The wrapper hands over the file's local columns in output order; ours has only column 0. A count(*) or a read
+	// of only filename/hive columns does not ask for it, and the file then is not converted to a value.
+	for (idx_t i = 0; i < input.column_indexes.size(); i++) {
+		auto col_id = input.column_indexes[i].GetPrimaryIndex();
+		if (!IsVirtualColumn(col_id) && col_id == 0) {
+			result->data_column = i;
+		}
+	}
+	return std::move(result);
+}
+
+// Reads and checks the file. Returns false when ignore_errors skips it.
+static bool ReadObjectsFileContent(ClientContext &context, const XMLReadFunctionData &bind_data, string &content) {
+	auto &fs = FileSystem::GetFileSystem(context);
+	const auto &filename = bind_data.files[0];
+	const bool is_html = (bind_data.parse_mode == ParseMode::HTML);
+	try {
+		if (!ReadXMLFile(*OpenXMLFile(fs, filename, bind_data.compression), bind_data.max_file_size, content)) {
+			if (bind_data.ignore_errors) {
+				return false;
+			}
+			throw InvalidInputException("File %s exceeds maximum size limit (%llu bytes); "
+			                            "raise it with the maximum_file_size parameter",
+			                            filename, bind_data.max_file_size);
+		}
+		if (is_html) {
+			// HTML mode: be lenient, allow empty files
+			if (content.empty()) {
+				if (bind_data.ignore_errors) {
+					return false;
+				}
+				content = "<html></html>";
+			}
+		} else {
+			XMLParseFailure failure;
+			auto validity = XMLUtils::CheckXML(content, &failure, filename.c_str());
+			if (validity == XMLValidity::ResourceError) {
+				ThrowLibxmlOutOfMemory(filename);
+			}
+			if (validity != XMLValidity::Valid) {
+				if (bind_data.ignore_errors) {
+					return false;
+				}
+				ThrowXMLParseError(filename, failure);
+			}
+		}
+		CheckObjectsFileIsUTF8(content, filename, is_html);
+		return true;
+	} catch (const OutOfMemoryException &) {
+		throw;
+	} catch (const Exception &) {
+		if (!bind_data.ignore_errors) {
+			throw;
+		}
+		return false;
+	}
+}
+
+// One row (the whole document) per file.
+static void ReadObjectsFileFunction(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
+	auto &bind_data = data_p.bind_data->Cast<XMLReadFunctionData>();
+	auto &gstate = data_p.global_state->Cast<ReadObjectsFileGlobalState>();
+	if (gstate.done) {
+		CompatSetOutputCardinality(output, 0);
+		return;
+	}
+	gstate.done = true;
+	string content;
+	if (!ReadObjectsFileContent(context, bind_data, content)) {
+		CompatSetOutputCardinality(output, 0);
+		return;
+	}
+	if (gstate.data_column.IsValid()) {
+		output.data[gstate.data_column.GetIndex()].SetValue(0, Value(content));
+	}
+	CompatSetOutputCardinality(output, 1);
+}
+
+static TableFunctionSet GetReadObjectsFunctionSet(const char *name, ParseMode mode) {
+	TableFunction single_file(name, {LogicalType::VARCHAR}, ReadObjectsFileFunction,
+	                          mode == ParseMode::HTML ? ReadHTMLObjectsFileBind : ReadXMLObjectsFileBind,
+	                          ReadObjectsFileInit);
+	DeclareNamedParameters(single_file, {
+	                                        {"ignore_errors", LogicalType::BOOLEAN},
+	                                        {"maximum_file_size", LogicalType::BIGINT},
+	                                        {"compression", LogicalType::VARCHAR},
+	                                    });
+	// Needed for the virtual filename column: without it the planner rejects virtual columns
+	// (duckdb src/execution/physical_plan/plan_get.cpp, "Virtual columns require projection pushdown")
+	single_file.projection_pushdown = true;
+	TableFunctionMultiFileSettings settings;
+	settings.reader_type = mode == ParseMode::HTML ? "HTML" : "XML";
+	return MultiFileReader::CreateFunctionSet(
+	    TableFunctionMultiFileWrapper::CreateFunction(std::move(single_file), name, std::move(settings)));
 }
 
 void XMLReaderFunctions::ReadDocumentFunction(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
@@ -1502,169 +1473,6 @@ void XMLReaderFunctions::ReadDocumentFunction(ClientContext &context, TableFunct
 // =============================================================================
 // Public XML Functions (will be refactored to delegate in Phase 3)
 // =============================================================================
-
-unique_ptr<FunctionData> XMLReaderFunctions::ReadXMLObjectsBind(ClientContext &context, TableFunctionBindInput &input,
-                                                                vector<LogicalType> &return_types,
-                                                                vector<CompatName> &names) {
-	auto result = make_uniq<XMLReadFunctionData>();
-	RejectNullBooleanParameters(input.named_parameters);
-
-	// Get file pattern(s) from first argument
-	if (input.inputs.empty()) {
-		throw InvalidInputException(
-		    "read_xml_objects requires at least one argument (file pattern or array of file patterns)");
-	}
-
-	vector<string> file_patterns;
-
-	// Handle both single string and array of strings
-	const auto &first_input = input.inputs[0];
-	if (first_input.type().id() == LogicalTypeId::VARCHAR) {
-		// Single file pattern
-		file_patterns.push_back(first_input.ToString());
-	} else if (first_input.type().id() == LogicalTypeId::LIST) {
-		// Array of file patterns
-		auto &list_children = ListValue::GetChildren(first_input);
-		for (const auto &child : list_children) {
-			if (child.IsNull()) {
-				throw InvalidInputException("read_xml_objects cannot process NULL file patterns");
-			}
-			if (child.type().id() != LogicalTypeId::VARCHAR) {
-				throw InvalidInputException("read_xml_objects array parameter must contain only strings");
-			}
-			file_patterns.push_back(child.ToString());
-		}
-	} else {
-		throw InvalidInputException("read_xml_objects first argument must be a string or array of strings");
-	}
-
-	auto &fs = FileSystem::GetFileSystem(context);
-	auto ignore_errors = FindNamedParameter(input.named_parameters, "ignore_errors");
-	result->files = ExpandFilePatterns(fs, file_patterns, ignore_errors && ignore_errors->GetValue<bool>());
-
-	if (result->files.empty()) {
-		string pattern_str = file_patterns.size() == 1 ? file_patterns[0] : "provided patterns";
-		throw InvalidInputException("No files found matching pattern: %s", pattern_str);
-	}
-
-	// Handle optional parameters
-	bool include_filename = false; // Default: don't include filename column
-	for (auto &kv : input.named_parameters) {
-		if (kv.first == "ignore_errors") {
-			result->ignore_errors = kv.second.GetValue<bool>();
-		} else if (kv.first == "maximum_file_size") {
-			result->max_file_size = MaximumFileSizeParameter(kv.second);
-		} else if (kv.first == "compression") {
-			result->compression = kv.second.ToString();
-		} else if (kv.first == "filename") {
-			include_filename = kv.second.GetValue<bool>();
-		}
-	}
-
-	// Set return schema based on filename parameter
-	if (include_filename) {
-		return_types.push_back(LogicalType::VARCHAR); // filename
-		names.push_back("filename");
-	}
-	return_types.push_back(XMLTypes::XMLType()); // XML content
-	names.push_back("xml");
-
-	return std::move(result);
-}
-
-unique_ptr<GlobalTableFunctionState> XMLReaderFunctions::ReadXMLObjectsInit(ClientContext &context,
-                                                                            TableFunctionInitInput &input) {
-	auto result = make_uniq<XMLReadGlobalState>();
-	auto &bind_data = input.bind_data->Cast<XMLReadFunctionData>();
-
-	// Shared work list only; per-file cursor state lives in each worker's local state.
-	result->files = bind_data.files;
-
-	return std::move(result);
-}
-
-void XMLReaderFunctions::ReadXMLObjectsFunction(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
-	auto &bind_data = data_p.bind_data->Cast<XMLReadFunctionData>();
-	auto &gstate = data_p.global_state->Cast<XMLReadGlobalState>();
-	auto &lstate = data_p.local_state->Cast<XMLReadLocalState>();
-
-	auto &fs = FileSystem::GetFileSystem(context);
-	idx_t output_idx = 0;
-
-	// One row (the whole document) per file. Under multi-file parallelism each worker claims
-	// one file, emits its single row as one chunk, and tags it with the file's batch index so
-	// output stays in glob order.
-	while (output_idx < STANDARD_VECTOR_SIZE) {
-		if (!lstate.have_file) {
-			idx_t claimed = gstate.ClaimNextFile();
-			if (claimed == DConstants::INVALID_INDEX) {
-				break; // no more work for this worker
-			}
-			lstate.file_index = claimed;
-			lstate.current_filename = gstate.files[claimed];
-			lstate.chunk_counter = 0;
-			lstate.have_file = true;
-		}
-		const auto &filename = lstate.current_filename;
-		bool emitted = false;
-
-		try {
-			string content;
-			if (!ReadXMLFile(*OpenXMLFile(fs, filename, bind_data.compression), bind_data.max_file_size, content)) {
-				if (!bind_data.ignore_errors) {
-					throw InvalidInputException("File %s exceeds maximum size limit (%llu bytes); "
-					                            "raise it with the maximum_file_size parameter",
-					                            filename, bind_data.max_file_size);
-				}
-				// Skip this file (fall through to claim the next)
-			} else {
-				// Validate XML
-				XMLParseFailure failure;
-				auto validity = XMLUtils::CheckXML(content, &failure, filename.c_str());
-				if (validity == XMLValidity::ResourceError) {
-					ThrowLibxmlOutOfMemory(filename);
-				}
-				if (validity != XMLValidity::Valid) {
-					if (!bind_data.ignore_errors) {
-						ThrowXMLParseError(filename, failure);
-					}
-					// Skip this invalid file
-				} else {
-					CheckObjectsFileIsUTF8(content, filename, false);
-					// Set output values based on schema
-					idx_t col_idx = 0;
-					if (output.data.size() == 2) {
-						// Both filename and xml columns
-						output.data[col_idx++].SetValue(output_idx, Value(filename));
-						output.data[col_idx++].SetValue(output_idx, Value(content));
-					} else {
-						// Only xml column
-						output.data[col_idx++].SetValue(output_idx, Value(content));
-					}
-					output_idx++;
-					emitted = true;
-				}
-			}
-		} catch (const OutOfMemoryException &) {
-			throw;
-		} catch (const Exception &e) {
-			if (!bind_data.ignore_errors) {
-				throw;
-			}
-			// Skip this file and continue
-		}
-
-		lstate.have_file = false;
-		if (emitted) {
-			lstate.last_batch_index = (lstate.file_index << XMLReadLocalState::FILE_SHIFT) | lstate.chunk_counter;
-			lstate.chunk_counter++;
-			break; // one file (one row) per chunk keeps batch indices ordered
-		}
-		// Skipped file produced no row: keep claiming without returning an empty chunk.
-	}
-
-	CompatSetOutputCardinality(output, output_idx);
-}
 
 unique_ptr<FunctionData> XMLReaderFunctions::ReadXMLBind(ClientContext &context, TableFunctionBindInput &input,
                                                          vector<LogicalType> &return_types, vector<CompatName> &names) {
@@ -2004,22 +1812,6 @@ unique_ptr<TableRef> XMLReaderFunctions::ReadXMLReplacement(ClientContext &conte
 // =============================================================================
 // Public HTML Functions (delegate to internal unified functions)
 // =============================================================================
-
-unique_ptr<FunctionData> XMLReaderFunctions::ReadHTMLObjectsBind(ClientContext &context, TableFunctionBindInput &input,
-                                                                 vector<LogicalType> &return_types,
-                                                                 vector<CompatName> &names) {
-	return ReadDocumentObjectsBind(context, input, return_types, names, ParseMode::HTML);
-}
-
-unique_ptr<GlobalTableFunctionState> XMLReaderFunctions::ReadHTMLObjectsInit(ClientContext &context,
-                                                                             TableFunctionInitInput &input) {
-	return ReadDocumentInit(context, input);
-}
-
-void XMLReaderFunctions::ReadHTMLObjectsFunction(ClientContext &context, TableFunctionInput &data_p,
-                                                 DataChunk &output) {
-	return ReadDocumentObjectsFunction(context, data_p, output);
-}
 
 unique_ptr<FunctionData> XMLReaderFunctions::ReadHTMLBind(ClientContext &context, TableFunctionBindInput &input,
                                                           vector<LogicalType> &return_types,
@@ -2462,34 +2254,8 @@ void XMLReaderFunctions::Register(ExtensionLoader &loader) {
 	    "schema at bind. Unset uses the threads setting, lowered to fit memory_limit at maximum_file_size.",
 	    LogicalType::UBIGINT, Value(), CheckInferenceThreads);
 
-	// Register read_xml_objects table function (supports both VARCHAR and VARCHAR[])
-	TableFunctionSet read_xml_objects_set("read_xml_objects");
-
-	// Variant 1: Single string parameter
-	TableFunction read_xml_objects_single("read_xml_objects", {LogicalType::VARCHAR}, ReadXMLObjectsFunction,
-	                                      ReadXMLObjectsBind, ReadXMLObjectsInit);
-	DeclareNamedParameters(read_xml_objects_single, {
-	                                                    {"ignore_errors", LogicalType::BOOLEAN},
-	                                                    {"maximum_file_size", LogicalType::BIGINT},
-	                                                    {"compression", LogicalType::VARCHAR},
-	                                                    {"filename", LogicalType::BOOLEAN},
-	                                                });
-	read_xml_objects_single.init_local = ReadDocumentInitLocal;
-	read_xml_objects_single.get_partition_data = ReadDocumentGetPartitionData;
-	read_xml_objects_set.AddFunction(read_xml_objects_single);
-
-	// Variant 2: Array of strings parameter
-	TableFunction read_xml_objects_array("read_xml_objects", {LogicalType::LIST(LogicalType::VARCHAR)},
-	                                     ReadXMLObjectsFunction, ReadXMLObjectsBind, ReadXMLObjectsInit);
-	DeclareNamedParameters(read_xml_objects_array, {
-	                                                   {"ignore_errors", LogicalType::BOOLEAN},
-	                                                   {"maximum_file_size", LogicalType::BIGINT},
-	                                                   {"compression", LogicalType::VARCHAR},
-	                                                   {"filename", LogicalType::BOOLEAN},
-	                                               });
-	read_xml_objects_array.init_local = ReadDocumentInitLocal;
-	read_xml_objects_array.get_partition_data = ReadDocumentGetPartitionData;
-	read_xml_objects_set.AddFunction(read_xml_objects_array);
+	// Register read_xml_objects: a single-file reader wrapped in DuckDB's multi-file reader (issue #292)
+	auto read_xml_objects_set = GetReadObjectsFunctionSet("read_xml_objects", ParseMode::XML);
 
 	{
 		CreateTableFunctionInfo info(std::move(read_xml_objects_set));
@@ -2714,34 +2480,8 @@ void XMLReaderFunctions::Register(ExtensionLoader &loader) {
 		loader.RegisterFunction(std::move(info));
 	}
 
-	// Register read_html_objects table function for batch HTML processing (supports both VARCHAR and VARCHAR[])
-	TableFunctionSet read_html_objects_set("read_html_objects");
-
-	// Variant 1: Single string parameter
-	TableFunction read_html_objects_single("read_html_objects", {LogicalType::VARCHAR}, ReadHTMLObjectsFunction,
-	                                       ReadHTMLObjectsBind, ReadHTMLObjectsInit);
-	DeclareNamedParameters(read_html_objects_single, {
-	                                                     {"ignore_errors", LogicalType::BOOLEAN},
-	                                                     {"maximum_file_size", LogicalType::BIGINT},
-	                                                     {"compression", LogicalType::VARCHAR},
-	                                                     {"filename", LogicalType::BOOLEAN},
-	                                                 });
-	read_html_objects_single.init_local = ReadDocumentInitLocal;
-	read_html_objects_single.get_partition_data = ReadDocumentGetPartitionData;
-	read_html_objects_set.AddFunction(read_html_objects_single);
-
-	// Variant 2: Array of strings parameter
-	TableFunction read_html_objects_array("read_html_objects", {LogicalType::LIST(LogicalType::VARCHAR)},
-	                                      ReadHTMLObjectsFunction, ReadHTMLObjectsBind, ReadHTMLObjectsInit);
-	DeclareNamedParameters(read_html_objects_array, {
-	                                                    {"ignore_errors", LogicalType::BOOLEAN},
-	                                                    {"maximum_file_size", LogicalType::BIGINT},
-	                                                    {"compression", LogicalType::VARCHAR},
-	                                                    {"filename", LogicalType::BOOLEAN},
-	                                                });
-	read_html_objects_array.init_local = ReadDocumentInitLocal;
-	read_html_objects_array.get_partition_data = ReadDocumentGetPartitionData;
-	read_html_objects_set.AddFunction(read_html_objects_array);
+	// Register read_html_objects: a single-file reader wrapped in DuckDB's multi-file reader (issue #292)
+	auto read_html_objects_set = GetReadObjectsFunctionSet("read_html_objects", ParseMode::HTML);
 
 	{
 		CreateTableFunctionInfo info(std::move(read_html_objects_set));
