@@ -50,8 +50,9 @@ New parameter. The default output does not change.
 - ``read_xml`` and ``read_html`` take ``inference_mode := 'auto' | 'dom' | 'sax' | 'none'`` (#291).
   ``'auto'``, the default, keeps today's choice. ``'sax'`` streams every record and infers the same
   columns and types as ``'dom'`` without holding the document: on a 50-column file of 200,000
-  records, a one-column read peaked at 2.9 GB against 5.8 GB. ``'none'`` binds one ``XML`` column
-  per record from the first record only, as ``max_depth := 1`` infers. ``auto_detect`` is
+  records, a one-column read peaked at 2.9 GB against 5.8 GB. ``'none'`` reads no file at bind:
+  one column, ``xml`` (``html`` in ``read_html``), holds each record element whole, for the XPath
+  functions. ``auto_detect`` is
   documented as what it is: accepted, with no effect.
 
 Performance in the readers. A query that returned rows returns the same rows.

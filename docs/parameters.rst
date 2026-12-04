@@ -55,7 +55,7 @@ Schema Inference Parameters
    * - ``inference_mode``
      - VARCHAR
      - 'auto'
-     - How schema inference reads each file. ``'auto'``: DOM inference, or a stream of the first ``sample_size`` records for a file over ``maximum_file_size``. ``'dom'``: DOM inference; a file over ``maximum_file_size`` raises the size error. ``'sax'``: a streamed pass over every record that infers the same columns and types as ``'dom'`` without holding the document (``read_xml`` only; a ``record_element`` that needs XPath raises). ``'none'``: no inference; each record is one ``XML`` (or ``HTML``) value named after the record element, as with ``max_depth := 1``: the record's child elements and text, without its own tag or attributes. Only the first record is read at bind. ``'none'`` raises with ``auto_detect := true`` or ``all_varchar := true``. See :ref:`inference-mode`.
+     - How schema inference reads each file. ``'auto'``: DOM inference, or a stream of the first ``sample_size`` records for a file over ``maximum_file_size``. ``'dom'``: DOM inference; a file over ``maximum_file_size`` raises the size error. ``'sax'``: a streamed pass over every record that infers the same columns and types as ``'dom'`` without holding the document (``read_xml`` only; a ``record_element`` that needs XPath raises). ``'none'``: no inference, and no file is read at bind; one column, ``xml`` of type ``XML`` (``html`` of type ``HTML`` in ``read_html``), holds each record element whole, with its tag and attributes, so ``xml_extract_text`` and the other XPath functions read it. ``columns`` still sets the schema. ``'none'`` raises with ``auto_detect := true`` or ``all_varchar := true``. See :ref:`inference-mode`.
    * - ``columns``
      - VARCHAR[]
      - NULL

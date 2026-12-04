@@ -381,10 +381,11 @@ Choosing the Inference Pass
   appears in the last record is still found. It never holds the whole document, so its memory stays
   bounded on a large file. It works with a tag name or a path of element names as
   ``record_element``; an XPath expression raises. ``read_html`` does not support it.
-* ``'none'`` infers nothing. Each record is one ``XML`` value (``HTML`` in ``read_html``) named after
-  the record element, as ``max_depth := 1`` gives, and only the first record is read at bind. The
-  value holds the record's content, its child elements and text, without the record's own tag or
-  attributes. To get typed columns without inference, pass ``columns``.
+* ``'none'`` infers nothing, and reads no file at bind. One column, ``xml`` of type ``XML``
+  (``html`` of type ``HTML`` in ``read_html``), holds each record element whole, with its tag and
+  attributes. Query it with ``xml_extract_text`` and the other XPath functions. A
+  ``record_element`` that matches nothing gives no rows, because no file is read to check it. To
+  get typed columns without inference, pass ``columns``.
 
 One difference between ``'dom'`` and ``'sax'`` is known. The streamed parse lifts libxml2's limit of
 256 nested elements and the DOM parse does not, so a document nested deeper gets a schema under
@@ -395,8 +396,9 @@ One difference between ``'dom'`` and ``'sax'`` is known. The streamed parse lift
    -- Find columns in every record of a large file without holding it in memory
    SELECT * FROM read_xml('huge.xml', record_element := 'item', inference_mode := 'sax');
 
-   -- Skip inference: one XML value per record, read at bind from the first record only
-   SELECT item FROM read_xml('huge.xml', record_element := 'item', inference_mode := 'none');
+   -- Skip inference: each record element whole, in one XML column
+   SELECT xml_extract_text(xml, '/item/name')[1] AS name
+   FROM read_xml('huge.xml', record_element := 'item', inference_mode := 'none');
 
 SAX Streaming and Schema Inference
 -----------------------------------
