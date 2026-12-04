@@ -51,10 +51,16 @@ SELECT * FROM read_html('test/html/invalid_html.html',
 ----
 cannot use both "columns" parameter and "all_varchar" option
 
-# Test 7: Test empty HTML document handling
+# Test 7: a record_element that matches nothing raises, as in read_xml (#296)
+statement error
+SELECT * FROM read_html('test/html/invalid_html.html', record_element:='nonexistent-element');
+----
+read_html: record_element 'nonexistent-element' matched no element in
+
+# With columns, the file reads as no rows
 statement ok
 CREATE TEMP TABLE empty_result AS
-SELECT * FROM read_html('test/html/invalid_html.html', record_element:='nonexistent-element');
+SELECT * FROM read_html('test/html/invalid_html.html', record_element:='nonexistent-element', columns := {'value': 'VARCHAR'});
 
 query I
 SELECT count(*) FROM empty_result;
