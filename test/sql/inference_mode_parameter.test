@@ -99,24 +99,24 @@ SELECT count(*) FROM read_xml('test/xml/sax_deep_nesting.xml', inference_mode :=
 2
 
 # =============================================================================
-# 'none' skips inference: each record is one value of its record element, as
-# max_depth := 1 infers, found from the first record only
+# 'none' infers nothing: one opaque column, `xml` of type XML, holds each record
+# element whole, so the XPath functions read any record, whatever its shape
 # =============================================================================
 
 query II
 SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM read_xml('test/xml/late_shape_evidence.xml', record_element := 'r', inference_mode := 'none'));
 ----
-r	XML
+xml	XML
 
-query I
-SELECT count(*) FROM (
-    (FROM read_xml('test/xml/late_shape_evidence.xml', record_element := 'r', inference_mode := 'none')
-     EXCEPT ALL FROM read_xml('test/xml/late_shape_evidence.xml', record_element := 'r', max_depth := 1))
-    UNION ALL
-    (FROM read_xml('test/xml/late_shape_evidence.xml', record_element := 'r', max_depth := 1)
-     EXCEPT ALL FROM read_xml('test/xml/late_shape_evidence.xml', record_element := 'r', inference_mode := 'none')));
+# The value is the record element itself: XPath from /r reaches its children, and the
+# third record's late shape (two d elements, an id attribute) is all there
+query III
+SELECT xml_extract_text(xml, '/r/a')[1] AS a, len(xml_extract_text(xml, '/r/d')), len(xml_extract_text(xml, '/r[@id]/a'))
+FROM read_xml('test/xml/late_shape_evidence.xml', record_element := 'r', inference_mode := 'none') ORDER BY a;
 ----
-0
+1	1	0
+2	1	0
+3	2	1
 
 query I
 SELECT count(*) FROM read_xml('test/xml/late_shape_evidence.xml', record_element := 'r', inference_mode := 'none');
@@ -124,10 +124,39 @@ SELECT count(*) FROM read_xml('test/xml/late_shape_evidence.xml', record_element
 3
 
 # Without record_element the records are the root's children, as before
-query II
-SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM read_xml('test/xml/late_shape_evidence.xml', inference_mode := 'none'));
+query I
+SELECT xml_extract_text(xml, '/r/a')[1] AS a FROM read_xml('test/xml/late_shape_evidence.xml', inference_mode := 'none') ORDER BY a;
 ----
-r	XML
+1
+2
+3
+
+# A file over maximum_file_size streams, and its records are the same values
+query I
+SELECT xml_extract_text(xml, '/r/a')[1] AS a FROM read_xml('test/xml/late_shape_evidence.xml', record_element := 'r', inference_mode := 'none', maximum_file_size := 1) ORDER BY a;
+----
+1
+2
+3
+
+# A glob of two files, with filename
+query II
+SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM read_xml('test/xml/xsi_nil/union/*.xml', record_element := 'r', inference_mode := 'none', filename := true));
+----
+filename	VARCHAR
+xml	XML
+
+query II
+SELECT parse_filename(filename) AS f, xml_extract_text(xml, '/r/a')[1] FROM read_xml('test/xml/xsi_nil/union/*.xml', record_element := 'r', inference_mode := 'none', filename := true) ORDER BY f;
+----
+1.xml	x
+2.xml	y
+
+# read_html takes the same path, with the HTML type
+query II
+SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM read_html('test/html/simple.html', inference_mode := 'none'));
+----
+html	HTML
 
 # columns skips inference whatever the mode
 query I
