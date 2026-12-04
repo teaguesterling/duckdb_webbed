@@ -319,14 +319,17 @@ private:
 class XMLSchemaInference {
 public:
 	// Main inference function. An element empty in every instance types as VARCHAR.
+	// report as in InferSchemaFromDocument.
 	static std::vector<XMLColumnInfo> InferSchema(const std::string &xml_content,
-	                                              const XMLSchemaOptions &options = XMLSchemaOptions {});
+	                                              const XMLSchemaOptions &options = XMLSchemaOptions {},
+	                                              RecordMatchReport *report = nullptr);
 
 	// Inference for a schema that will be merged with other files' schemas. An element empty in
 	// every instance keeps SQLNULL so the merge can take its type from another file. Pass the merged
-	// types through ResolveUnknownTypes before using them.
+	// types through ResolveUnknownTypes before using them. report as in InferSchemaFromDocument.
 	static std::vector<XMLColumnInfo> InferSchemaForMerge(const std::string &xml_content,
-	                                                      const XMLSchemaOptions &options);
+	                                                      const XMLSchemaOptions &options,
+	                                                      RecordMatchReport *report = nullptr);
 	// InferSchemaForMerge over an already parsed document, for callers that parsed it to check validity.
 	// report, when given, learns whether record_element matched and what the root element is
 	static std::vector<XMLColumnInfo> InferSchemaFromDocument(XMLDocRAII &doc, const XMLSchemaOptions &options,

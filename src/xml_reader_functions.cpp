@@ -392,8 +392,6 @@ static void MergeInferredColumns(const std::vector<XMLColumnInfo> &inferred_colu
 static bool InferFileColumns(FileSystem &fs, const std::string &file_path, const XMLReadFunctionData &bind_data,
                              const XMLSchemaOptions &schema_options, ParseMode mode,
                              std::vector<XMLColumnInfo> &inferred_columns, RecordMatchReport &report) {
-	// Only an XML read checks that record_element matched
-	report.matched = mode != ParseMode::XML;
 	const auto &inference_mode = schema_options.inference_mode;
 	const bool streamable = mode == ParseMode::XML && !HasComplexXPath(schema_options.record_element);
 	if (mode == ParseMode::XML && inference_mode == "sax") {
@@ -428,7 +426,7 @@ static bool InferFileColumns(FileSystem &fs, const std::string &file_path, const
 	}
 
 	if (mode != ParseMode::XML) {
-		inferred_columns = XMLSchemaInference::InferSchemaForMerge(content, schema_options);
+		inferred_columns = XMLSchemaInference::InferSchemaForMerge(content, schema_options, &report);
 		return true;
 	}
 	// One parse serves both the validity check (CheckXML parses identically) and inference,
@@ -446,7 +444,7 @@ static bool InferFileColumns(FileSystem &fs, const std::string &file_path, const
 		return false;
 	}
 	if (schema_options.opaque_type_name == "HTML") {
-		inferred_columns = XMLSchemaInference::InferSchemaForMerge(content, schema_options);
+		inferred_columns = XMLSchemaInference::InferSchemaForMerge(content, schema_options, &report);
 	} else {
 		string().swap(content);
 		inferred_columns = XMLSchemaInference::InferSchemaFromDocument(doc, schema_options, &report);
@@ -585,6 +583,37 @@ static bool ResolveFileInference(const FileInferenceResult &file_result) {
 	return file_result.inferred;
 }
 
+// record_element as the user wrote it: the bind turns a bare tag into `//tag`
+static std::string ShownRecordElement(const std::string &record_element) {
+	if (StringUtil::StartsWith(record_element, "//") && record_element.find('/', 2) == std::string::npos) {
+		return record_element.substr(2);
+	}
+	return record_element;
+}
+
+static std::string RootElementText(const RecordMatchReport &report) {
+	return "<" + report.root_name +
+	       (report.root_default_namespace.empty() ? "" : " xmlns=\"" + report.root_default_namespace + "\"") + ">";
+}
+
+// Raise the no-match error. message names the input read and its root element; sample_note says
+// which inputs inference skipped, if any; input names one input, as "file" or "document".
+static void ThrowRecordElementUnmatched(std::string message, const std::string &record_element,
+                                        const RecordMatchReport &report, const std::string &sample_note,
+                                        const char *input) {
+	auto rest = StringUtil::StartsWith(record_element, "//") ? record_element.substr(2) : record_element;
+	RecordPath path;
+	bool by_name = rest.find_first_of("/[@") == std::string::npos || ParseRecordPath(record_element, path);
+	if (!by_name && !report.root_default_namespace.empty()) {
+		message += " In XPath, a name without a prefix matches only elements in no namespace, and these elements are "
+		           "in a default namespace. Write the path as element names only, such as 'root/item', which match "
+		           "by local name, or test local-name(), such as '//*[local-name()=''item'']'.";
+	}
+	message += sample_note;
+	message += StringUtil::Format(" To read a %s that may have no records, pass the columns parameter.", input);
+	throw InvalidInputException(message);
+}
+
 // Raise when record_element matched no element in any file that was read for inference, so a
 // misspelled name or a namespace mismatch does not read as a file without records. With columns,
 // inference does not run and such a file reads as no rows.
@@ -611,14 +640,9 @@ static void CheckRecordElementMatched(const std::vector<FileInferenceResult> &re
 	if (inferred == 0) {
 		return;
 	}
-	// The bind turns a bare tag into `//tag`
-	auto shown = record_element;
-	if (StringUtil::StartsWith(shown, "//") && shown.find('/', 2) == std::string::npos) {
-		shown = shown.substr(2);
-	}
+	auto shown = ShownRecordElement(record_element);
 	const auto &report = results[first].match;
-	auto root = "<" + report.root_name +
-	            (report.root_default_namespace.empty() ? "" : " xmlns=\"" + report.root_default_namespace + "\"") + ">";
+	auto root = RootElementText(report);
 	std::string message;
 	if (inferred == 1) {
 		message = StringUtil::Format("%s: record_element '%s' matched no element in \"%s\", whose root element is %s.",
@@ -628,21 +652,25 @@ static void CheckRecordElementMatched(const std::vector<FileInferenceResult> &re
 		                             "inference. The root element of \"%s\" is %s.",
 		                             function_name, shown, inferred, files[first], root);
 	}
-	auto rest = StringUtil::StartsWith(record_element, "//") ? record_element.substr(2) : record_element;
-	RecordPath path;
-	bool by_name = rest.find_first_of("/[@") == std::string::npos || ParseRecordPath(record_element, path);
-	if (!by_name && !report.root_default_namespace.empty()) {
-		message += " In XPath, a name without a prefix matches only elements in no namespace, and these elements are "
-		           "in a default namespace. Write the path as element names only, such as 'root/item', which match "
-		           "by local name, or test local-name(), such as '//*[local-name()=''item'']'.";
-	}
+	std::string sample_note;
 	if (files.size() < total_files) {
-		message += StringUtil::Format(" Schema inference read %llu of %llu files. If the records are in a later file, "
-		                              "pass sample_files := -1 or union_by_name := true to read every file.",
-		                              static_cast<idx_t>(files.size()), total_files);
+		sample_note = StringUtil::Format(" Schema inference read %llu of %llu files. If the records are in a later "
+		                                 "file, pass sample_files := -1 or union_by_name := true to read every file.",
+		                                 static_cast<idx_t>(files.size()), total_files);
 	}
-	message += " To read a file that may have no records, pass the columns parameter.";
-	throw InvalidInputException(message);
+	ThrowRecordElementUnmatched(message, record_element, report, sample_note, "file");
+}
+
+// parse_xml and parse_html bind one document: CheckRecordElementMatched for a single input.
+static void CheckDocumentRecordElementMatched(const RecordMatchReport &report, const XMLSchemaOptions &options,
+                                              const char *function_name) {
+	if (options.record_element.empty() || report.matched) {
+		return;
+	}
+	auto message =
+	    StringUtil::Format("%s: record_element '%s' matched no element in the document, whose root element is %s.",
+	                       function_name, ShownRecordElement(options.record_element), RootElementText(report));
+	ThrowRecordElementUnmatched(message, options.record_element, report, "", "document");
 }
 
 // =============================================================================
@@ -2313,7 +2341,9 @@ unique_ptr<FunctionData> XMLReaderFunctions::ParseDocumentBind(ClientContext &co
 			const string &content = result->xml_content;
 
 			// Perform schema inference
-			auto inferred_columns = XMLSchemaInference::InferSchema(content, schema_options);
+			RecordMatchReport match;
+			auto inferred_columns = XMLSchemaInference::InferSchema(content, schema_options, &match);
+			CheckDocumentRecordElementMatched(match, schema_options, function_name);
 
 			if (!inferred_columns.empty()) {
 				for (const auto &col_info : inferred_columns) {
