@@ -8,7 +8,6 @@
 #include "duckdb_compat.hpp"
 #include "duckdb/function/table_function.hpp"
 #include "duckdb/parser/parsed_data/create_table_function_info.hpp"
-#include "duckdb/execution/partition_info.hpp" // OperatorPartitionData (batch-index tagging, issue #72)
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/common/helper.hpp"
 #include "duckdb/common/string_util.hpp"
@@ -28,6 +27,7 @@
 #include <algorithm>
 #include <condition_variable>
 #include <exception>
+#include <mutex>
 
 namespace {
 
@@ -505,6 +505,25 @@ private:
 	idx_t taken = 0;
 };
 
+// Holds one inference slot for its lifetime, so every exit, a throw included, gives it back.
+class InferenceSlot {
+public:
+	InferenceSlot(InferenceSlots &slots, idx_t limit) : slots(slots), running(slots.Take(limit)) {
+	}
+	~InferenceSlot() {
+		slots.Give();
+	}
+	InferenceSlot(const InferenceSlot &) = delete;
+	InferenceSlot &operator=(const InferenceSlot &) = delete;
+
+private:
+	InferenceSlots &slots;
+
+public:
+	//! How many slots were taken when this one was, this one included
+	const idx_t running;
+};
+
 // Infer one file's columns while holding an inference slot. Errors are kept in the result, not
 // thrown, so that the multi-file bind can raise the first error in list order (#292).
 static shared_ptr<FileInferenceResult> InferFileColumnsInSlot(ClientContext &context, const std::string &file_path,
@@ -514,8 +533,9 @@ static shared_ptr<FileInferenceResult> InferFileColumnsInSlot(ClientContext &con
 	auto result = make_shared_ptr<FileInferenceResult>();
 	auto slots = context.registered_state->GetOrCreate<InferenceSlots>(InferenceSlots::KEY);
 	auto limit = InferenceTaskCount(context, NumericLimits<idx_t>::Maximum(), bind_data.max_file_size);
-	auto running = slots->Take(limit);
-	DUCKDB_LOG_DEBUG(context, StringUtil::Format("%s inference: %llu of %llu running", function_name, running, limit));
+	InferenceSlot slot(*slots, limit);
+	DUCKDB_LOG_DEBUG(context,
+	                 StringUtil::Format("%s inference: %llu of %llu running", function_name, slot.running, limit));
 	try {
 		result->inferred = InferFileColumns(FileSystem::GetFileSystem(context), file_path, bind_data, schema_options,
 		                                    mode, result->columns, result->match);
@@ -529,7 +549,6 @@ static shared_ptr<FileInferenceResult> InferFileColumnsInSlot(ClientContext &con
 		result->error = std::current_exception();
 		result->error_is_fatal = true;
 	}
-	slots->Give();
 	return result;
 }
 
@@ -690,8 +709,6 @@ unique_ptr<GlobalTableFunctionState> XMLReaderFunctions::ReadDocumentInit(Client
 	auto result = make_uniq<XMLReadGlobalState>();
 	auto &bind_data = input.bind_data->Cast<XMLReadFunctionData>();
 
-	result->files = bind_data.files;
-
 	// The multi-file reader hands over the file's own columns, in output order. Map each to its extraction
 	// column; a virtual column, or the filename and hive columns the reader adds itself, are past the data.
 	const idx_t data_columns =
@@ -703,23 +720,6 @@ unique_ptr<GlobalTableFunctionState> XMLReaderFunctions::ReadDocumentInit(Client
 	}
 
 	return std::move(result);
-}
-
-unique_ptr<LocalTableFunctionState> XMLReaderFunctions::ReadDocumentInitLocal(ExecutionContext &context,
-                                                                              TableFunctionInitInput &input,
-                                                                              GlobalTableFunctionState *global_state) {
-	// Each worker gets its own cursor; it claims its first file lazily on the first scan call.
-	return make_uniq<XMLReadLocalState>();
-}
-
-OperatorPartitionData XMLReaderFunctions::ReadDocumentGetPartitionData(ClientContext &context,
-                                                                       TableFunctionGetPartitionInput &input) {
-	// Tag the just-produced chunk with the batch index computed at chunk finalization. DuckDB
-	// only calls this for non-empty chunks, so last_batch_index always refers to a real chunk.
-	auto &lstate = input.local_state->Cast<XMLReadLocalState>();
-	// chunk_counter has already advanced past the chunk being tagged.
-	FileBatchIndex::Validate(lstate.file_index, lstate.chunk_counter - 1, lstate.current_filename);
-	return OperatorPartitionData(lstate.last_batch_index);
 }
 
 // The empty column lets a query that reads no column, such as count(*), project nothing, so the scan
@@ -1215,20 +1215,17 @@ void XMLReaderFunctions::ReadDocumentFunction(ClientContext &context, TableFunct
 	const auto &schema_options = bind_data.schema_options;
 
 	while (output_idx < STANDARD_VECTOR_SIZE) {
-		// Ensure this worker owns a file; claim the next one otherwise.
+		// Open the scan's one file the first time through; once it is done or skipped, the scan ends.
 		if (!lstate.have_file) {
-			idx_t claimed = gstate.ClaimNextFile();
-			if (claimed == DConstants::INVALID_INDEX) {
-				break; // no more work for this worker
+			if (lstate.file_read) {
+				break;
 			}
-			lstate.file_index = claimed;
-			lstate.current_filename = gstate.files[claimed];
-			lstate.chunk_counter = 0;
+			lstate.current_filename = bind_data.files[0];
+			lstate.file_read = true;
 			lstate.have_file = true;
 			lstate.file_loaded = false;
 		}
 
-		// Per-file value source: the file THIS worker claimed, never the global cursor.
 		const auto &filename = lstate.current_filename;
 		bool file_done = false;
 
@@ -1252,7 +1249,7 @@ void XMLReaderFunctions::ReadDocumentFunction(ClientContext &context, TableFunct
 						                            "raise it with the maximum_file_size parameter",
 						                            filename, bind_data.max_file_size);
 					}
-					// Skip this file: release and claim the next one without emitting a chunk.
+					// Skip this file without emitting a chunk; the scan then ends.
 					lstate.ResetFileResources();
 					lstate.have_file = false;
 					continue;
@@ -1451,32 +1448,21 @@ void XMLReaderFunctions::ReadDocumentFunction(ClientContext &context, TableFunct
 			if (!bind_data.ignore_errors) {
 				throw;
 			}
-			// Skip the rest of this file and claim the next one.
+			// Skip the rest of this file; the scan then ends.
 			lstate.ResetFileResources();
 			lstate.have_file = false;
 			continue;
 		}
 
 		if (file_done) {
-			// File fully consumed. One file (with rows) per output chunk keeps batch indices
-			// ordered, so if we produced rows we tag and return this chunk now; an empty file
-			// produced nothing, so keep claiming rather than returning a spurious 0-row chunk
-			// (which DuckDB reads as end-of-data for this worker).
+			// File fully consumed: return the rows produced, if any. The next call ends the scan.
 			lstate.ResetFileResources();
 			lstate.have_file = false;
-			if (output_idx > 0) {
-				lstate.last_batch_index = (lstate.file_index << XMLReadLocalState::FILE_SHIFT) | lstate.chunk_counter;
-				lstate.chunk_counter++;
-				break;
-			}
-			continue;
+			break;
 		}
 
-		// File not finished but the output chunk is full: return it; the same file resumes on
-		// the next call (its next chunk gets the following within-file batch index).
+		// File not finished but the output chunk is full: return it; the file resumes on the next call.
 		if (output_idx >= STANDARD_VECTOR_SIZE) {
-			lstate.last_batch_index = (lstate.file_index << XMLReadLocalState::FILE_SHIFT) | lstate.chunk_counter;
-			lstate.chunk_counter++;
 			break;
 		}
 	}

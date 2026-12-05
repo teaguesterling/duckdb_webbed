@@ -50,11 +50,9 @@ private:
 //! does. Readers cap the files they parse at once by it.
 idx_t DOMsThatFit(ClientContext &context, idx_t file_size, idx_t bytes_per_file_byte = DOM_BYTES_PER_FILE_BYTE);
 
-//! Expand each file pattern to its matches, sorted within a pattern and kept in list order across patterns. A pattern
-//! that matches nothing, a literal path included, raises an IOException naming it, unless
-//! skip_missing is set. Then it is skipped.
-vector<string> ExpandFilePatterns(FileSystem &fs, const vector<string> &patterns, bool skip_missing);
-//! ExpandFilePatterns, keeping what the glob learned about each file.
+//! Expand each file pattern to its matches, sorted within a pattern and kept in list order across patterns, with what
+//! the glob learned about each file. A pattern that matches nothing, a literal path included, raises an IOException
+//! naming it, unless skip_missing is set. Then it is skipped.
 vector<OpenFileInfo> GlobFilePatterns(FileSystem &fs, const vector<string> &patterns, bool skip_missing);
 //! The size a glob reported for a file, when the filesystem reports one.
 optional_idx GlobbedFileSize(const OpenFileInfo &file);

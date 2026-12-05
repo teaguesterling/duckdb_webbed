@@ -3,12 +3,10 @@
 #include "duckdb.hpp"
 #include "duckdb_compat.hpp"
 #include "duckdb/common/types/column/column_data_collection.hpp"
-#include "file_batch_index.hpp"
 #include "xml_sax_reader.hpp"
 #include "xml_schema_inference.hpp"
 
 #include <exception>
-#include <mutex>
 
 namespace duckdb {
 
@@ -36,13 +34,6 @@ private:
 	                                                 ParseMode mode);
 	static void ReadDocumentFunction(ClientContext &context, TableFunctionInput &data_p, DataChunk &output);
 	static unique_ptr<GlobalTableFunctionState> ReadDocumentInit(ClientContext &context, TableFunctionInitInput &input);
-	// Per-thread state + batch-index tagging for order-preserving multi-file parallelism (issue #72).
-	// Shared by read_xml and read_html (the _objects readers use DuckDB's multi-file reader, issue #292).
-	static unique_ptr<LocalTableFunctionState> ReadDocumentInitLocal(ExecutionContext &context,
-	                                                                 TableFunctionInitInput &input,
-	                                                                 GlobalTableFunctionState *global_state);
-	static OperatorPartitionData ReadDocumentGetPartitionData(ClientContext &context,
-	                                                          TableFunctionGetPartitionInput &input);
 
 	// Public XML functions (delegate to internal functions)
 	static void ReadXMLFunction(ClientContext &context, TableFunctionInput &data_p, DataChunk &output);
@@ -130,21 +121,12 @@ struct XMLReadFunctionData : public TableFunctionData {
 	shared_ptr<FileInferenceResult> file_inference;
 };
 
-// Per-worker cursor over one file at a time. A worker claims a file from the global
-// dispatcher, emits at most ONE file's rows per output chunk (partial chunks at file
-// boundaries are expected), and tags each chunk with a batch index so DuckDB's
-// order-preserving reassembly restores glob/file order under parallel execution.
-struct XMLReadLocalState : public LocalTableFunctionState {
-	// Batch index layout: high bits = file index (glob order), low bits = chunk-within-file.
-	// See FileBatchIndex for the bounds.
-	static constexpr idx_t FILE_SHIFT = FileBatchIndex::CHUNK_BITS;
-
-	idx_t file_index = DConstants::INVALID_INDEX; // file this worker is processing / last processed
-	string current_filename;                      // name of that file (per-file value source, never the global cursor)
-	idx_t chunk_counter = 0;                      // within-file index for the NEXT produced chunk
-	idx_t last_batch_index = 0; // batch index of the most recent chunk (get_partition_data returns this)
-	bool have_file = false;     // a file is claimed and being processed
-	bool file_loaded = false;   // per-file resources are initialized
+// The scan cursor over the one file a scan reads. DuckDB's multi-file reader keeps the files in order.
+struct XMLReadLocalState {
+	string current_filename;  // the file being read
+	bool have_file = false;   // the file is open for reading
+	bool file_read = false;   // the file was taken; the scan reads it only once
+	bool file_loaded = false; // per-file resources are initialized
 
 	// Lazy DOM iteration state
 	XMLDocRAII current_doc;                  // DOM stays alive across scan calls
@@ -174,8 +156,7 @@ struct XMLReadLocalState : public LocalTableFunctionState {
 		sax_scan_pos = 0;
 	}
 
-	// Release all per-file resources (when a file is finished or skipped). Keeps file_index /
-	// last_batch_index so a just-produced chunk can still be tagged by get_partition_data.
+	// Release all per-file resources (when a file is finished or skipped).
 	void ResetFileResources() {
 		current_doc = XMLDocRAII();
 		record_elements.clear();
@@ -191,26 +172,11 @@ struct XMLReadLocalState : public LocalTableFunctionState {
 // The scan of one file. DuckDB's multi-file reader runs one per file, each on one thread (the function
 // has no init_local), and reads the files in parallel (issue #292).
 struct XMLReadGlobalState : public GlobalTableFunctionState {
-	vector<string> files;
-
 	// Projection pushdown (#291): for each output column, the index of the extraction column it
 	// holds, or INVALID_INDEX when it holds no extraction column (a virtual column).
 	vector<idx_t> projection;
 	// The scan cursor over the file
 	XMLReadLocalState scan;
-
-	// Hand the next file index to a worker, or INVALID_INDEX once the work list is exhausted.
-	idx_t ClaimNextFile() {
-		std::lock_guard<std::mutex> guard(file_lock);
-		if (next_file_index >= files.size()) {
-			return DConstants::INVALID_INDEX;
-		}
-		return next_file_index++;
-	}
-
-private:
-	std::mutex file_lock;
-	idx_t next_file_index = 0;
 };
 
 // HTML table extraction function data
