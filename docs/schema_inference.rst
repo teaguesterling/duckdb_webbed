@@ -62,8 +62,9 @@ document binds ``a`` to on its root element. XPath 1.0 can't name a default name
 through ``local-name()``, as in ``'//*[local-name()="item"][@status="active"]'``.
 
 A read whose ``record_element`` matches no element in any file read for schema inference raises an
-error naming the file's root element, rather than returning an empty table. Pass ``columns`` to read
-a file that may have no records, such as an empty feed, as no rows.
+error naming the file's root element, rather than returning an empty table. ``read_xml``,
+``read_html``, ``parse_xml`` and ``parse_html`` all raise it. Pass ``columns`` to read a file or
+document that may have no records, such as an empty feed, as no rows.
 
 .. note::
 

@@ -79,26 +79,116 @@ SELECT * FROM read_xml('__TEST_DIR__/nomatch_none.xml', record_element := 'item'
 ----
 whose root element is <root>
 
+# #296: parse_xml, parse_html and read_html raise as read_xml does, with columns as the way back
+
 # parse_xml with no matching record
+statement error
+SELECT * FROM parse_xml('<root><other>x</other></root>', record_element := 'item');
+----
+parse_xml: record_element 'item' matched no element in the document, whose root element is <root>.
+
+statement error
+SELECT * FROM parse_xml('<root><other>x</other></root>', record_element := 'item');
+----
+To read a document that may have no records, pass the columns parameter.
+
+# The namespace hint applies to a document as it does to a file
+statement error
+SELECT * FROM parse_xml('<root xmlns="urn:x"><item><id>1</id></item></root>', record_element := '/root/item[id=1]');
+----
+whose root element is <root xmlns="urn:x">. In XPath, a name without a prefix matches only elements in no namespace
+
+query I
+SELECT count(*) FROM parse_xml('<root><other>x</other></root>', record_element := 'item', columns := {'item': 'VARCHAR'});
+----
+0
+
+# ignore_errors keeps the opaque column, as in read_xml
 query II
 SELECT column_name, column_type
-FROM (DESCRIBE SELECT * FROM parse_xml('<root><other>x</other></root>', record_element := 'item'));
+FROM (DESCRIBE SELECT * FROM parse_xml('<root><other>x</other></root>', record_element := 'item', ignore_errors := true));
 ----
 xml	XML
 
 query I
-SELECT count(*) FROM parse_xml('<root><other>x</other></root>', record_element := 'item');
+SELECT count(*) FROM parse_xml('<root><other>x</other></root>', record_element := 'item', ignore_errors := true);
+----
+0
+
+# A match still reads
+query I
+SELECT name FROM parse_xml('<root><item><name>a</name></item></root>', record_element := 'item');
+----
+a
+
+# parse_html with no matching record
+statement error
+SELECT * FROM parse_html('<html><body><p>x</p></body></html>', record_element := 'table');
+----
+parse_html: record_element 'table' matched no element in the document, whose root element is <html>.
+
+# A document with no root element says so, rather than naming an empty one
+statement error
+SELECT * FROM parse_html('', record_element := 'table');
+----
+parse_html: record_element 'table' matched no element in the document, which has no root element.
+
+query I
+SELECT count(*) FROM parse_html('<html><body><p>x</p></body></html>', record_element := 'table', columns := {'td': 'VARCHAR'});
 ----
 0
 
 # read_html with no matching record
-query II
-SELECT column_name, column_type
-FROM (DESCRIBE SELECT * FROM read_html('__TEST_DIR__/nomatch_none.html', record_element := 'table'));
+statement error
+SELECT * FROM read_html('__TEST_DIR__/nomatch_none.html', record_element := 'table');
 ----
-html	HTML
+read_html: record_element 'table' matched no element in
+
+statement error
+SELECT * FROM read_html('__TEST_DIR__/nomatch_none.html', record_element := 'table');
+----
+whose root element is <html>.
+
+statement error
+SELECT * FROM read_html(['__TEST_DIR__/nomatch_none.html', '__TEST_DIR__/nomatch_none.html'], record_element := 'table', union_by_name := true);
+----
+matched no element in the 2 files read for schema inference
 
 query I
-SELECT count(*) FROM read_html('__TEST_DIR__/nomatch_none.html', record_element := 'table');
+SELECT count(*) FROM read_html('__TEST_DIR__/nomatch_none.html', record_element := 'table', columns := {'td': 'VARCHAR'});
 ----
 0
+
+# inference_mode := 'none' is the other way back: no inference, so no error, and no rows
+query I
+SELECT count(*) FROM read_xml('__TEST_DIR__/nomatch_none.xml', record_element := 'item', inference_mode := 'none');
+----
+0
+
+query I
+SELECT count(*) FROM read_html('__TEST_DIR__/nomatch_none.html', record_element := 'table', inference_mode := 'none');
+----
+0
+
+# When the first file read has no root element, the multi-file message says so, rather than naming an empty one
+statement ok
+COPY (SELECT 1 WHERE false) TO '__TEST_DIR__/nomatch_empty.html' (FORMAT csv, HEADER false);
+
+statement error
+SELECT * FROM read_html(['__TEST_DIR__/nomatch_empty.html', '__TEST_DIR__/nomatch_none.html'], record_element := 'table');
+----
+has no root element
+
+statement error
+SELECT * FROM read_html(['__TEST_DIR__/nomatch_empty.html', '__TEST_DIR__/nomatch_none.html'], record_element := 'table');
+----
+<!REGEX>:.*<>.*
+
+# read_html: one matching file is enough, and the unmatched file reads as no rows
+statement ok
+COPY (SELECT '<html><body><table><tr><td>1</td></tr></table></body></html>') TO '__TEST_DIR__/nomatch_has.html' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\x01');
+
+query I
+SELECT count(*) FROM read_html(['__TEST_DIR__/nomatch_none.html', '__TEST_DIR__/nomatch_has.html'], record_element := 'table', union_by_name := true);
+----
+1

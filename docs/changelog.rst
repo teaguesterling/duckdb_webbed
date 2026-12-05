@@ -78,10 +78,8 @@ Output change in ``read_xml``, ``read_html``, ``parse_xml`` and ``parse_html``.
 
 - A file with no element matching ``record_element`` contributes no columns to a
   ``union_by_name`` read. It used to add an all-NULL ``content VARCHAR`` column, which also
-  widened a real ``content`` child to VARCHAR. A ``read_html``, ``parse_xml`` or ``parse_html``
-  call where nothing matches binds one ``xml XML`` column (``html HTML`` for HTML) with no
-  rows, as a streamed read already did. It used to bind ``content VARCHAR``. ``read_xml`` raises
-  instead, as the entry below says.
+  widened a real ``content`` child to VARCHAR. A call where nothing matches raises, as the entry
+  below says.
 - A ``record_element`` path of element names (``root/item``, ``/root/item``, ``//parent/item``)
   matches each step by local name, as a tag name and a ``force_list`` path do (#290). Under a
   default namespace (``<catalog xmlns="...">``) every such path returned no rows, and only
@@ -94,14 +92,17 @@ Output change in ``read_xml``, ``read_html``, ``parse_xml`` and ``parse_html``.
 - A streamed read skips records beneath an element with ``xsi:nil="true"``, as the DOM reader
   does. It used to return them. A file over ``maximum_file_size`` and ``streaming := true``
   therefore return the same rows as a DOM read.
-- ``read_xml`` raises an error when ``record_element`` matches no element in any file read for
-  schema inference (#290). The error names the file's root element, and for an XPath expression
+- ``read_xml``, ``read_html``, ``parse_xml`` and ``parse_html`` raise an error when
+  ``record_element`` matches no element in any file read for schema inference, or in the parsed
+  document (#290, #296). The error names the root element, and for an XPath expression
   under a default namespace it explains that an unprefixed name doesn't match there. Such a read
   used to bind one ``content VARCHAR`` column with no rows, so a misspelled name or a namespace
   mismatch read as a file without records. For a file that may have no records, such as an empty
-  feed, pass ``columns``, which skips inference and reads the file as no rows. When inference read
-  only some of the files, the error also names ``sample_files := -1`` and ``union_by_name``, which
-  read every file.
+  feed, pass ``columns``, which skips inference and reads the file as no rows. ``read_xml`` and
+  ``read_html`` also take ``inference_mode := 'none'``, which reads no file at bind and returns no
+  rows. When inference read only some of the files, the error also names ``sample_files := -1``
+  and ``union_by_name``, which read every file. ``ignore_errors := true`` still returns the opaque
+  ``xml`` or ``html`` column with no rows.
 
 Fixes
 
