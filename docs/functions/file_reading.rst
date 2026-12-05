@@ -24,14 +24,26 @@ Read XML files with automatic schema inference.
      - Type
      - Description
    * - ``pattern``
-     - VARCHAR
-     - File path or glob pattern (e.g., ``'data.xml'``, ``'*.xml'``)
+     - VARCHAR or VARCHAR[]
+     - File path, glob pattern, or a list of them (e.g., ``'data.xml'``, ``'*.xml'``)
    * - ``filename``
-     - BOOLEAN
-     - Include filename column in output (default: false)
+     - BOOLEAN or VARCHAR
+     - ``true`` adds a ``filename`` column after the data columns. A string adds the column under that name (default: false)
    * - ``ignore_errors``
      - BOOLEAN
-     - Skip files that fail to parse (default: false)
+     - Skip files that fail to parse or are over ``maximum_file_size`` (default: false). A pattern that matches no file is still an error: see ``allow_empty``
+   * - ``hive_partitioning``
+     - BOOLEAN
+     - Add a column for each ``key=value`` directory in the path (default: auto-detected, on when the paths have them)
+   * - ``hive_types``, ``hive_types_autocast``
+     - STRUCT, BOOLEAN
+     - Types of the hive columns, as in ``read_json``
+   * - ``allow_empty``
+     - BOOLEAN
+     - Return no rows for a pattern that matches no file, instead of an error (default: false)
+   * - ``sample_files``
+     - BIGINT
+     - How many files schema inference reads, from the first (default: 8). ``-1`` reads every file. Other values below 1 are an error
    * - ``maximum_file_size``
      - BIGINT
      - Maximum file size in bytes for DOM parsing (default: 16MB). Files above this use SAX streaming.
@@ -58,7 +70,7 @@ Read XML files with automatic schema inference.
      - Scalar types inference may choose, with VARCHAR always allowed (default: every type)
    * - ``union_by_name``
      - BOOLEAN
-     - Combine columns by name for multiple files (default: false)
+     - Infer the schema from every file and combine the columns by name (default: false)
    * - ``attr_mode``
      - VARCHAR
      - Attribute handling: 'columns', 'prefixed', 'discard' (default: 'columns')
@@ -86,6 +98,11 @@ Read XML files with automatic schema inference.
    * - ``streaming``
      - BOOLEAN
      - Enable SAX streaming for files exceeding ``maximum_file_size`` (default: true). SAX mode only supports simple tag names for ``record_element``. Not available for HTML.
+
+The files are read through DuckDB's multi-file reader, as in ``read_json``. The output has the
+inferred columns, then ``filename`` if requested, then one column for each hive key. A query can
+also select ``filename`` without the parameter. ``read_html`` takes the same parameters, except
+``streaming``.
 
 **Examples:**
 

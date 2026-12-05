@@ -19,12 +19,14 @@
 #include "duckdb/common/multi_file/multi_file_reader.hpp"
 #include "duckdb/common/multi_file/table_function_multi_file.hpp"
 #include "duckdb/function/scalar/strftime_format.hpp"
-#include "duckdb/parallel/task_executor.hpp"
 #include "duckdb/parallel/task_scheduler.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
 #include "duckdb/main/config.hpp"
+#include "duckdb/main/client_context_state.hpp"
+#include "duckdb/logging/logger.hpp"
 
 #include <algorithm>
+#include <condition_variable>
 #include <exception>
 
 namespace {
@@ -455,86 +457,6 @@ static bool InferFileColumns(FileSystem &fs, const std::string &file_path, const
 	return true;
 }
 
-// One file's bind-time inference result. A file skipped under ignore_errors has neither columns
-// nor an error.
-struct FileInferenceResult {
-	bool inferred = false;
-	std::vector<XMLColumnInfo> columns;
-	RecordMatchReport match;
-	std::exception_ptr error;
-	//! The error ends the bind even under ignore_errors (out of memory, or not a DuckDB exception)
-	bool error_is_fatal = false;
-};
-
-struct FileInferenceState {
-	FileInferenceState(FileSystem &fs, const std::vector<std::string> &files, const XMLReadFunctionData &bind_data,
-	                   const XMLSchemaOptions &schema_options, ParseMode mode)
-	    : fs(fs), files(files), bind_data(bind_data), schema_options(schema_options), mode(mode), results(files.size()),
-	      first_fatal_idx(files.size()) {
-	}
-
-	FileSystem &fs;
-	const std::vector<std::string> &files;
-	const XMLReadFunctionData &bind_data;
-	const XMLSchemaOptions &schema_options;
-	ParseMode mode;
-	std::vector<FileInferenceResult> results;
-	//! Next file for a task to claim. Files are claimed in ascending order.
-	atomic<idx_t> next_file_idx {0};
-	//! Lowest file index whose error the bind rethrows. Later files can't affect the outcome, so tasks
-	//! stop claiming once they pass it.
-	atomic<idx_t> first_fatal_idx;
-
-	void MarkFatal(idx_t file_idx) {
-		auto current = first_fatal_idx.load();
-		while (file_idx < current && !first_fatal_idx.compare_exchange_weak(current, file_idx)) {
-		}
-	}
-};
-
-class FileInferenceTask : public BaseExecutorTask {
-public:
-	FileInferenceTask(TaskExecutor &executor, FileInferenceState &state) : BaseExecutorTask(executor), state(state) {
-	}
-
-	void ExecuteTask() override {
-		for (auto file_idx = state.next_file_idx++; file_idx < state.files.size(); file_idx = state.next_file_idx++) {
-			if (file_idx > state.first_fatal_idx.load()) {
-				return;
-			}
-			InferFile(file_idx);
-		}
-	}
-
-	string TaskType() const override {
-		return "XMLFileInferenceTask";
-	}
-
-private:
-	void InferFile(idx_t file_idx) {
-		auto &result = state.results[file_idx];
-		try {
-			result.inferred = InferFileColumns(state.fs, state.files[file_idx], state.bind_data, state.schema_options,
-			                                   state.mode, result.columns, result.match);
-			return;
-		} catch (const OutOfMemoryException &) {
-			result.error = std::current_exception();
-			result.error_is_fatal = true;
-		} catch (const Exception &) {
-			result.error = std::current_exception();
-			result.error_is_fatal = !state.bind_data.ignore_errors;
-		} catch (...) {
-			result.error = std::current_exception();
-			result.error_is_fatal = true;
-		}
-		if (result.error_is_fatal) {
-			state.MarkFatal(file_idx);
-		}
-	}
-
-	FileInferenceState &state;
-};
-
 // A streamed record's DOM takes a few times its bytes, outside the buffer manager, so one record may span at most
 // this share of memory_limit.
 static constexpr idx_t STREAMED_RECORD_MEMORY_FACTOR = 4;
@@ -556,22 +478,59 @@ static idx_t InferenceTaskCount(ClientContext &context, idx_t file_count, idx_t 
 	return MaxValue<idx_t>(MinValue<idx_t>(limit, file_count), 1);
 }
 
-// Infer every file's columns on the DuckDB task scheduler, so at most `threads` files, or
-// xml_inference_threads when lower, are parsed at once. Results come back in file order, and the
-// caller consumes them in that order, so the merged schema and the error a failing bind raises match a
-// serial loop over the same files.
-static std::vector<FileInferenceResult> InferFilesColumns(ClientContext &context, FileSystem &fs,
-                                                          const std::vector<std::string> &files,
-                                                          const XMLReadFunctionData &bind_data,
-                                                          const XMLSchemaOptions &schema_options, ParseMode mode) {
-	FileInferenceState state(fs, files, bind_data, schema_options, mode);
-	TaskExecutor executor(context);
-	auto task_count = InferenceTaskCount(context, files.size(), bind_data.max_file_size);
-	for (idx_t task_idx = 0; task_idx < task_count; task_idx++) {
-		executor.ScheduleTask(make_uniq<FileInferenceTask>(executor, state));
+// The files of a query whose bind-time inference is running. DuckDB's multi-file reader binds the
+// sampled files on every thread at once; each holds a DOM outside the buffer manager, so a file waits
+// here until fewer than InferenceTaskCount files are inferring (#292).
+class InferenceSlots : public ClientContextState {
+public:
+	static constexpr const char *KEY = "webbed_xml_inference_slots";
+
+	// Wait for a free slot, then take it. Returns how many slots are taken, this one included.
+	idx_t Take(idx_t limit) {
+		std::unique_lock<std::mutex> guard(lock);
+		available.wait(guard, [&]() { return taken < limit; });
+		return ++taken;
 	}
-	executor.WorkOnTasks();
-	return std::move(state.results);
+	void Give() {
+		{
+			std::lock_guard<std::mutex> guard(lock);
+			taken--;
+		}
+		available.notify_one();
+	}
+
+private:
+	std::mutex lock;
+	std::condition_variable available;
+	idx_t taken = 0;
+};
+
+// Infer one file's columns while holding an inference slot. Errors are kept in the result, not
+// thrown, so that the multi-file bind can raise the first error in list order (#292).
+static shared_ptr<FileInferenceResult> InferFileColumnsInSlot(ClientContext &context, const std::string &file_path,
+                                                              const XMLReadFunctionData &bind_data,
+                                                              const XMLSchemaOptions &schema_options, ParseMode mode,
+                                                              const char *function_name) {
+	auto result = make_shared_ptr<FileInferenceResult>();
+	auto slots = context.registered_state->GetOrCreate<InferenceSlots>(InferenceSlots::KEY);
+	auto limit = InferenceTaskCount(context, NumericLimits<idx_t>::Maximum(), bind_data.max_file_size);
+	auto running = slots->Take(limit);
+	DUCKDB_LOG_DEBUG(context, StringUtil::Format("%s inference: %llu of %llu running", function_name, running, limit));
+	try {
+		result->inferred = InferFileColumns(FileSystem::GetFileSystem(context), file_path, bind_data, schema_options,
+		                                    mode, result->columns, result->match);
+	} catch (const OutOfMemoryException &) {
+		result->error = std::current_exception();
+		result->error_is_fatal = true;
+	} catch (const Exception &) {
+		result->error = std::current_exception();
+		result->error_is_fatal = !bind_data.ignore_errors;
+	} catch (...) {
+		result->error = std::current_exception();
+		result->error_is_fatal = true;
+	}
+	slots->Give();
+	return result;
 }
 
 // Rethrow a file's inference error when it ends the bind. Returns true when the file contributed
@@ -590,8 +549,8 @@ static bool ResolveFileInference(const FileInferenceResult &file_result) {
 // misspelled name or a namespace mismatch does not read as a file without records. With columns,
 // inference does not run and such a file reads as no rows.
 static void CheckRecordElementMatched(const std::vector<FileInferenceResult> &results,
-                                      const std::vector<std::string> &files, idx_t total_files,
-                                      const XMLSchemaOptions &options, const char *function_name) {
+                                      const std::vector<std::string> &files, const XMLSchemaOptions &options,
+                                      const char *function_name) {
 	const auto &record_element = options.record_element;
 	if (record_element.empty()) {
 		return;
@@ -637,13 +596,89 @@ static void CheckRecordElementMatched(const std::vector<FileInferenceResult> &re
 		           "in a default namespace. Write the path as element names only, such as 'root/item', which match "
 		           "by local name, or test local-name(), such as '//*[local-name()=''item'']'.";
 	}
-	if (files.size() < total_files) {
-		message += StringUtil::Format(" Schema inference read %llu of %llu files. If the records are in a later file, "
-		                              "pass sample_files := -1 or union_by_name := true to read every file.",
-		                              static_cast<idx_t>(files.size()), total_files);
-	}
 	message += " To read a file that may have no records, pass the columns parameter.";
 	throw InvalidInputException(message);
+}
+
+static void BindFallbackColumn(ParseMode mode, vector<LogicalType> &return_types, vector<CompatName> &names) {
+	if (mode == ParseMode::HTML) {
+		return_types.push_back(XMLTypes::HTMLType());
+		names.push_back("html");
+	} else {
+		return_types.push_back(XMLTypes::XMLType());
+		names.push_back("xml");
+	}
+}
+
+// Merge the inferred columns of the files read for schema inference, in list order, into result's
+// schema. With raise, a file's error and a record_element that matched no file end the bind; without,
+// a file that failed adds nothing. The schema falls back to one opaque column when no file adds any.
+static void MergeFileInferences(const std::vector<FileInferenceResult> &file_results,
+                                const std::vector<std::string> &files, XMLReadFunctionData &result,
+                                vector<LogicalType> &return_types, vector<CompatName> &names, bool raise,
+                                const char *function_name) {
+	const auto mode = result.parse_mode;
+	const auto &schema_options = result.schema_options;
+	try {
+		// Map to track all unique columns and their types across files
+		std::unordered_map<std::string, LogicalType> union_schema;
+		std::unordered_map<std::string, std::string> union_formats; // Per-column winning datetime format
+		std::unordered_map<std::string, bool> union_fits_double;
+		std::vector<std::string> column_order; // Track order of first appearance
+
+		for (auto &file_result : file_results) {
+			if (raise ? !ResolveFileInference(file_result) : (file_result.error || !file_result.inferred)) {
+				continue;
+			}
+			// Store full inferred schema from first file (preserves is_attribute flags)
+			if (result.inferred_schema.empty()) {
+				result.inferred_schema = file_result.columns;
+				XMLSchemaInference::ResolveUnknownTypes(result.inferred_schema);
+			}
+			MergeInferredColumns(file_result.columns, union_schema, union_formats, union_fits_double, column_order,
+			                     schema_options);
+		}
+		if (raise) {
+			CheckRecordElementMatched(file_results, files, schema_options, function_name);
+		}
+
+		// Convert union schema to return types
+		if (!union_schema.empty()) {
+			for (const auto &col_name : column_order) {
+				names.push_back(CompatMakeName(col_name));
+				return_types.push_back(XMLSchemaInference::ResolveUnknownTypes(union_schema[col_name]));
+			}
+
+			// Always store schema for execution to ensure consistent column ordering
+			// across multiple files (fixes non-determinism from unordered_map iteration)
+			result.has_explicit_schema = true;
+			result.column_names = CompatNamesToStrings(names);
+			result.column_types = return_types;
+			// Store per-column datetime formats for use during extraction
+			result.column_datetime_formats.resize(names.size());
+			for (size_t i = 0; i < names.size(); i++) {
+				auto fmt_it = union_formats.find(CompatIdentifierName(names[i]));
+				result.column_datetime_formats[i] = (fmt_it != union_formats.end()) ? fmt_it->second : "";
+			}
+			RenameCaseDuplicateNames(names);
+		} else {
+			// Fallback to simple schema if no columns were inferred
+			BindFallbackColumn(mode, return_types, names);
+		}
+	} catch (const OutOfMemoryException &) {
+		throw;
+	} catch (const Exception &e) {
+		if (!result.ignore_errors) {
+			throw;
+		}
+		// Fallback to simple schema on any error based on mode
+		BindFallbackColumn(mode, return_types, names);
+	}
+
+	// Ensure we have at least one column if inference failed
+	if (return_types.empty()) {
+		BindFallbackColumn(mode, return_types, names);
+	}
 }
 
 // =============================================================================
@@ -655,20 +690,16 @@ unique_ptr<GlobalTableFunctionState> XMLReaderFunctions::ReadDocumentInit(Client
 	auto result = make_uniq<XMLReadGlobalState>();
 	auto &bind_data = input.bind_data->Cast<XMLReadFunctionData>();
 
-	// Shared work list only; per-file cursor state lives in each worker's local state.
 	result->files = bind_data.files;
 
-	// Map each projected column to its extraction column. Bind puts filename first in the output schema only.
-	const idx_t data_offset = bind_data.include_filename ? 1 : 0;
+	// The multi-file reader hands over the file's own columns, in output order. Map each to its extraction
+	// column; a virtual column, or the filename and hive columns the reader adds itself, are past the data.
 	const idx_t data_columns =
 	    bind_data.has_explicit_schema ? bind_data.column_names.size() : bind_data.inferred_schema.size();
-	for (idx_t i = 0; i < input.column_ids.size(); i++) {
-		const auto column_id = input.column_ids[i];
-		if (bind_data.include_filename && column_id == 0) {
-			result->filename_column = i;
-		}
-		const bool is_data = column_id >= data_offset && column_id - data_offset < data_columns;
-		result->projection.push_back(is_data ? column_id - data_offset : DConstants::INVALID_INDEX);
+	for (idx_t i = 0; i < input.column_indexes.size(); i++) {
+		const auto column_id = input.column_indexes[i].GetPrimaryIndex();
+		const bool is_data = !IsVirtualColumn(column_id) && column_id < data_columns;
+		result->projection.push_back(is_data ? column_id : DConstants::INVALID_INDEX);
 	}
 
 	return std::move(result);
@@ -709,43 +740,9 @@ unique_ptr<FunctionData> XMLReaderFunctions::ReadDocumentBind(ClientContext &con
 
 	const char *function_name = (mode == ParseMode::HTML) ? "read_html" : "read_xml";
 
-	// Get file pattern(s) from first argument
-	if (input.inputs.empty()) {
-		throw InvalidInputException("%s requires at least one argument (file pattern or array of file patterns)",
-		                            function_name);
-	}
-
-	vector<string> file_patterns;
-
-	// Handle both single string and array of strings
-	const auto &first_input = input.inputs[0];
-	if (first_input.type().id() == LogicalTypeId::VARCHAR) {
-		// Single file pattern
-		file_patterns.push_back(first_input.ToString());
-	} else if (first_input.type().id() == LogicalTypeId::LIST) {
-		// Array of file patterns
-		auto &list_children = ListValue::GetChildren(first_input);
-		for (const auto &child : list_children) {
-			if (child.IsNull()) {
-				throw InvalidInputException("%s cannot process NULL file patterns", function_name);
-			}
-			if (child.type().id() != LogicalTypeId::VARCHAR) {
-				throw InvalidInputException("%s array parameter must contain only strings", function_name);
-			}
-			file_patterns.push_back(child.ToString());
-		}
-	} else {
-		throw InvalidInputException("%s first argument must be a string or array of strings", function_name);
-	}
-
-	auto &fs = FileSystem::GetFileSystem(context);
-	auto ignore_errors = FindNamedParameter(input.named_parameters, "ignore_errors");
-	result->files = ExpandFilePatterns(fs, file_patterns, ignore_errors && ignore_errors->GetValue<bool>());
-
-	if (result->files.empty()) {
-		string pattern_str = file_patterns.size() == 1 ? file_patterns[0] : "provided patterns";
-		throw InvalidInputException("No files found matching pattern: %s", pattern_str);
-	}
+	// DuckDB's multi-file reader globs the patterns and binds one file per call (issue #292)
+	result->files.push_back(TableFunctionFileBindInput::GetFile(input).path);
+	const auto &file_input = TableFunctionFileBindInput::Get(input);
 
 	// Handle optional parameters with schema inference defaults
 	XMLSchemaOptions schema_options;
@@ -761,12 +758,17 @@ unique_ptr<FunctionData> XMLReaderFunctions::ReadDocumentBind(ClientContext &con
 		if (kv.first == "ignore_errors") {
 			result->ignore_errors = kv.second.GetValue<bool>();
 			schema_options.ignore_errors = result->ignore_errors;
-		} else if (kv.first == "filename") {
-			result->include_filename = kv.second.GetValue<bool>();
-		} else if (kv.first == "union_by_name") {
-			result->union_by_name = kv.second.GetValue<bool>();
 		} else if (kv.first == "sample_files") {
-			result->schema_sample_files = kv.second.GetValue<int64_t>();
+			// The multi-file reader samples that many files; it ignores a value it cannot use, which is rejected
+			// here in read_json's words
+			if (kv.second.IsNull()) {
+				throw BinderException("Cannot use NULL as argument to key \"sample_files\"");
+			}
+			auto sample_files = kv.second.GetValue<int64_t>();
+			if (sample_files == 0 || sample_files < -1) {
+				throw BinderException("\"sample_files\" parameter must be positive, or -1 to remove the limit on the "
+				                      "number of files used to determine the schema.");
+			}
 		} else if (kv.first == "maximum_file_size") {
 			result->max_file_size = MaximumFileSizeParameter(kv.second);
 			schema_options.maximum_file_size = result->max_file_size;
@@ -919,113 +921,75 @@ unique_ptr<FunctionData> XMLReaderFunctions::ReadDocumentBind(ClientContext &con
 	schema_options.lossless_numeric_text = !has_explicit_columns && schema_options.exact_numeric;
 	result->schema_options = schema_options;
 
-	// Perform schema inference only if no explicit columns were provided
-	if (!has_explicit_columns && schema_options.inference_mode == "none") {
+	if (has_explicit_columns) {
+		return std::move(result);
+	}
+	// The schema of the scan is already known: read this file with it, without inference
+	if (file_input.HasExpectedSchema()) {
+		if (file_input.expected_bind_data) {
+			auto &expected = file_input.expected_bind_data->Cast<XMLReadFunctionData>();
+			result->has_explicit_schema = expected.has_explicit_schema;
+			result->column_names = expected.column_names;
+			result->column_types = expected.column_types;
+			result->column_datetime_formats = expected.column_datetime_formats;
+			result->inferred_schema = expected.inferred_schema;
+		} else {
+			// COPY gives the target table's columns
+			result->has_explicit_schema = true;
+			result->column_names = CompatNamesToStrings(*file_input.expected_names);
+			result->column_types = *file_input.expected_types;
+		}
+		names = *file_input.expected_names;
+		return_types = *file_input.expected_types;
+		return std::move(result);
+	}
+	if (schema_options.inference_mode == "none") {
 		BindOpaqueRecordColumn(*result, mode, return_types, names);
-	} else if (!has_explicit_columns) {
-		try {
-			// Determine which files to scan for schema inference
-			std::vector<std::string> files_to_scan;
-			if (result->union_by_name || result->schema_sample_files < 0) {
-				// union_by_name (or sample_files := -1): sample every file for a full union schema
-				files_to_scan = result->files;
-			} else {
-				// Sample a bounded number of files (default schema_sample_files) so the inferred
-				// schema reflects columns/types beyond the first file, without opening the whole glob.
-				idx_t limit = result->schema_sample_files < 1 ? 1 : static_cast<idx_t>(result->schema_sample_files);
-				idx_t n = MinValue<idx_t>(result->files.size(), limit);
-				for (idx_t i = 0; i < n; i++) {
-					files_to_scan.push_back(result->files[i]);
-				}
-			}
-
-			// Map to track all unique columns and their types across files
-			std::unordered_map<std::string, LogicalType> union_schema;
-			std::unordered_map<std::string, std::string> union_formats; // Per-column winning datetime format
-			std::unordered_map<std::string, bool> union_fits_double;
-			std::vector<std::string> column_order; // Track order of first appearance
-
-			auto file_results = InferFilesColumns(context, fs, files_to_scan, *result, schema_options, mode);
-			for (auto &file_result : file_results) {
-				if (!ResolveFileInference(file_result)) {
-					continue;
-				}
-				// Store full inferred schema from first file (preserves is_attribute flags)
-				if (result->inferred_schema.empty()) {
-					result->inferred_schema = file_result.columns;
-					XMLSchemaInference::ResolveUnknownTypes(result->inferred_schema);
-				}
-				MergeInferredColumns(file_result.columns, union_schema, union_formats, union_fits_double, column_order,
-				                     schema_options);
-			}
-			CheckRecordElementMatched(file_results, files_to_scan, result->files.size(), schema_options, function_name);
-
-			// Convert union schema to return types
-			if (!union_schema.empty()) {
-				for (const auto &col_name : column_order) {
-					names.push_back(CompatMakeName(col_name));
-					return_types.push_back(XMLSchemaInference::ResolveUnknownTypes(union_schema[col_name]));
-				}
-
-				// Always store schema for execution to ensure consistent column ordering
-				// across multiple files (fixes non-determinism from unordered_map iteration)
-				result->has_explicit_schema = true;
-				result->column_names = CompatNamesToStrings(names);
-				result->column_types = return_types;
-				// Store per-column datetime formats for use during extraction
-				result->column_datetime_formats.resize(names.size());
-				for (size_t i = 0; i < names.size(); i++) {
-					auto fmt_it = union_formats.find(CompatIdentifierName(names[i]));
-					result->column_datetime_formats[i] = (fmt_it != union_formats.end()) ? fmt_it->second : "";
-				}
-				RenameCaseDuplicateNames(names);
-			} else {
-				// Fallback to simple schema if no columns were inferred
-				if (mode == ParseMode::HTML) {
-					return_types.push_back(XMLTypes::HTMLType());
-					names.push_back("html");
-				} else {
-					return_types.push_back(XMLTypes::XMLType());
-					names.push_back("xml");
-				}
-			}
-
-		} catch (const OutOfMemoryException &) {
-			throw;
-		} catch (const Exception &e) {
-			if (!result->ignore_errors) {
-				throw;
-			}
-			// Fallback to simple schema on any error based on mode
-			if (mode == ParseMode::HTML) {
-				return_types.push_back(XMLTypes::HTMLType());
-				names.push_back("html");
-			} else {
-				return_types.push_back(XMLTypes::XMLType());
-				names.push_back("xml");
-			}
-		}
-
-		// Ensure we have at least one column if inference failed
-		if (return_types.empty()) {
-			if (mode == ParseMode::HTML) {
-				return_types.push_back(XMLTypes::HTMLType());
-				names.push_back("html");
-			} else {
-				return_types.push_back(XMLTypes::XMLType());
-				names.push_back("xml");
-			}
-		}
+		return std::move(result);
 	}
 
-	// Add filename column at the beginning if requested
-	// Note: Only add to output schema (names/return_types), NOT to stored schema
-	// (column_names/column_types) which is used for data extraction
-	if (result->include_filename) {
-		names.insert(names.begin(), "filename");
-		return_types.insert(return_types.begin(), LogicalType::VARCHAR);
-	}
+	auto &file = result->files[0];
+	result->file_inference = InferFileColumnsInSlot(context, file, *result, schema_options, mode, function_name);
+	// When several files are sampled, combine_schema merges them in list order, raises the first error and
+	// checks record_element against all of them (ReadDocumentCombineSchema). Otherwise this file decides alone.
+	auto file_options = file_input.multi_file_options;
+	bool combined = file_input.multi_file_scan && file_options &&
+	                (file_options->union_by_name || file_options->maximum_sample_files > 1);
+	MergeFileInferences({*result->file_inference}, {file}, *result, return_types, names, !combined, function_name);
+	return std::move(result);
+}
 
+// Combine the schemas of the sampled files as one bind over all of them would: merge their inferred columns in
+// list order, raise the first file's error, and raise when record_element matched no file (issue #292)
+static unique_ptr<FunctionData> ReadDocumentCombineSchema(ClientContext &context,
+                                                          TableFunctionCombineSchemaInput &input,
+                                                          vector<LogicalType> &return_types,
+                                                          vector<Identifier> &names) {
+	std::vector<FileInferenceResult> file_results;
+	std::vector<std::string> files;
+	for (auto &bind_data : input.bind_data) {
+		auto &data = bind_data.get().Cast<XMLReadFunctionData>();
+		if (!data.file_inference) {
+			// The files were not inferred (columns, or inference_mode 'none'): they share one schema
+			return nullptr;
+		}
+		file_results.push_back(*data.file_inference);
+		files.push_back(data.files[0]);
+	}
+	if (files.empty()) {
+		return nullptr;
+	}
+	auto &first = input.bind_data[0].get().Cast<XMLReadFunctionData>();
+	auto result = make_uniq<XMLReadFunctionData>();
+	result->ignore_errors = first.ignore_errors;
+	result->max_file_size = first.max_file_size;
+	result->compression = first.compression;
+	result->parse_mode = first.parse_mode;
+	result->schema_options = first.schema_options;
+	return_types.clear();
+	names.clear();
+	MergeFileInferences(file_results, files, *result, return_types, names, true,
+	                    first.parse_mode == ParseMode::HTML ? "read_html" : "read_xml");
 	return std::move(result);
 }
 
@@ -1186,10 +1150,64 @@ static TableFunctionSet GetReadObjectsFunctionSet(const char *name, ParseMode mo
 	    TableFunctionMultiFileWrapper::CreateFunction(std::move(single_file), name, std::move(settings)));
 }
 
+// Declare read_xml's / read_html's own parameters on the single-file function and wrap it in DuckDB's
+// multi-file reader, as read_json is (issue #292). The reader owns globbing, filename, hive partitioning,
+// union_by_name, allow_empty and how many files are sampled; this function reads one file.
+static TableFunctionSet GetReadDocumentFunctionSet(TableFunction single_file, ParseMode mode) {
+	DeclareNamedParameters(single_file, {
+	                                        {"ignore_errors", LogicalType::BOOLEAN},
+	                                        {"maximum_file_size", LogicalType::BIGINT},
+	                                        {"compression", LogicalType::VARCHAR},
+	                                    });
+	// Schema inference parameters (the same for read_xml and read_html)
+	ExtendNamedParameters(
+	    single_file,
+	    {
+	        {"root_element", LogicalType::VARCHAR},
+	        {"attr_mode", LogicalType::VARCHAR},         // 'columns' | 'prefixed' | 'map' | 'discard'
+	        {"attr_prefix", LogicalType::VARCHAR},       // Prefix for attributes when attr_mode='prefixed'
+	        {"text_key", LogicalType::VARCHAR},          // Key for mixed text content
+	        {"namespaces", LogicalType::VARCHAR},        // 'strip' | 'expand' | 'keep'
+	        {"empty_elements", LogicalType::VARCHAR},    // 'null' | 'string' | 'object'
+	        {"numeric_inference", LogicalType::VARCHAR}, // 'exact' | 'lenient'
+	        {"auto_detect", LogicalType::BOOLEAN},
+	        {"max_depth", LogicalType::INTEGER},
+	        {"sample_size", LogicalType::INTEGER},
+	        {"inference_mode", LogicalType::VARCHAR},
+	        {"sample_files", LogicalType::BIGINT},
+	        {"unnest_as", LogicalType::VARCHAR},      // 'columns' (default) or 'struct' (future)
+	        {"record_element", LogicalType::VARCHAR}, // XPath or tag name for elements that should be rows
+	        {"force_list", LogicalType::ANY}, // VARCHAR or LIST(VARCHAR): element names that should always be LIST type
+	    });
+	// Explicit schema specification (like JSON extension)
+	ExtendNamedParameters(single_file, {
+	                                       {"columns", LogicalType::ANY},
+	                                       {"all_varchar", LogicalType::BOOLEAN},
+	                                       {"auto_type_candidates", LogicalType::ANY},
+	                                       {"datetime_format", LogicalType::ANY}, // VARCHAR or LIST(VARCHAR)
+	                                       {"nullstr", LogicalType::ANY},
+	                                       {"preserve_whitespace", LogicalType::BOOLEAN},
+	                                   });
+	if (mode == ParseMode::XML) {
+		ExtendNamedParameters(single_file, {{"streaming", LogicalType::BOOLEAN}});
+	}
+	single_file.projection_pushdown = true;
+	single_file.get_virtual_columns = ReadDocumentGetVirtualColumns;
+	TableFunctionMultiFileSettings settings;
+	settings.reader_type = mode == ParseMode::HTML ? "HTML" : "XML";
+	// Schema inference reads the first 8 files, or as many as sample_files says
+	settings.maximum_sample_files = 8;
+	settings.sample_files_parameter = "sample_files";
+	settings.combine_schema = ReadDocumentCombineSchema;
+	auto name = single_file.name;
+	return MultiFileReader::CreateFunctionSet(
+	    TableFunctionMultiFileWrapper::CreateFunction(std::move(single_file), name, std::move(settings)));
+}
+
 void XMLReaderFunctions::ReadDocumentFunction(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
 	auto &bind_data = data_p.bind_data->Cast<XMLReadFunctionData>();
 	auto &gstate = data_p.global_state->Cast<XMLReadGlobalState>();
-	auto &lstate = data_p.local_state->Cast<XMLReadLocalState>();
+	auto &lstate = gstate.scan;
 
 	auto &fs = FileSystem::GetFileSystem(context);
 	idx_t output_idx = 0;
@@ -1315,11 +1333,7 @@ void XMLReaderFunctions::ReadDocumentFunction(ClientContext &context, TableFunct
 					if (gstate.projection[i] != DConstants::INVALID_INDEX) {
 						continue;
 					}
-					if (i == gstate.filename_column) {
-						chunk.data[i].SetValue(row, Value(filename));
-					} else {
-						FlatVector::SetNull(chunk.data[i], row, true);
-					}
+					FlatVector::SetNull(chunk.data[i], row, true);
 				}
 				for (; col < chunk.ColumnCount(); col++) {
 					FlatVector::SetNull(chunk.data[col], row, true);
@@ -1476,304 +1490,7 @@ void XMLReaderFunctions::ReadDocumentFunction(ClientContext &context, TableFunct
 
 unique_ptr<FunctionData> XMLReaderFunctions::ReadXMLBind(ClientContext &context, TableFunctionBindInput &input,
                                                          vector<LogicalType> &return_types, vector<CompatName> &names) {
-	auto result = make_uniq<XMLReadFunctionData>();
-	RejectNullBooleanParameters(input.named_parameters);
-	result->parse_mode = ParseMode::XML;
-
-	// Get file pattern(s) from first argument
-	if (input.inputs.empty()) {
-		throw InvalidInputException("read_xml requires at least one argument (file pattern or array of file patterns)");
-	}
-
-	vector<string> file_patterns;
-
-	// Handle both single string and array of strings
-	const auto &first_input = input.inputs[0];
-	if (first_input.type().id() == LogicalTypeId::VARCHAR) {
-		// Single file pattern
-		file_patterns.push_back(first_input.ToString());
-	} else if (first_input.type().id() == LogicalTypeId::LIST) {
-		// Array of file patterns
-		auto &list_children = ListValue::GetChildren(first_input);
-		for (const auto &child : list_children) {
-			if (child.IsNull()) {
-				throw InvalidInputException("read_xml cannot process NULL file patterns");
-			}
-			if (child.type().id() != LogicalTypeId::VARCHAR) {
-				throw InvalidInputException("read_xml array parameter must contain only strings");
-			}
-			file_patterns.push_back(child.ToString());
-		}
-	} else {
-		throw InvalidInputException("read_xml first argument must be a string or array of strings");
-	}
-
-	auto &fs = FileSystem::GetFileSystem(context);
-	auto ignore_errors = FindNamedParameter(input.named_parameters, "ignore_errors");
-	result->files = ExpandFilePatterns(fs, file_patterns, ignore_errors && ignore_errors->GetValue<bool>());
-
-	if (result->files.empty()) {
-		string pattern_str = file_patterns.size() == 1 ? file_patterns[0] : "provided patterns";
-		throw InvalidInputException("No files found matching pattern: %s", pattern_str);
-	}
-
-	// Handle optional parameters with schema inference defaults
-	XMLSchemaOptions schema_options;
-	schema_options.zone_casts = XMLSchemaInference::BindZoneCasts(context);
-	schema_options.max_record_bytes = StreamedRecordLimit(context);
-	// Set opaque type name based on parse mode
-	schema_options.opaque_type_name = (result->parse_mode == ParseMode::HTML) ? "HTML" : "XML";
-	schema_options.html_input = HTMLInputEncoding::FILE_BYTES;
-	bool has_explicit_columns = false;
-	bool auto_detect_true = false;
-
-	for (auto &kv : input.named_parameters) {
-		if (kv.first == "ignore_errors") {
-			result->ignore_errors = kv.second.GetValue<bool>();
-			schema_options.ignore_errors = result->ignore_errors;
-		} else if (kv.first == "filename") {
-			result->include_filename = kv.second.GetValue<bool>();
-		} else if (kv.first == "union_by_name") {
-			result->union_by_name = kv.second.GetValue<bool>();
-		} else if (kv.first == "sample_files") {
-			result->schema_sample_files = kv.second.GetValue<int64_t>();
-		} else if (kv.first == "maximum_file_size") {
-			result->max_file_size = MaximumFileSizeParameter(kv.second);
-			schema_options.maximum_file_size = result->max_file_size;
-		} else if (kv.first == "compression") {
-			result->compression = kv.second.ToString();
-			schema_options.compression = result->compression;
-		} else if (kv.first == "root_element") {
-			schema_options.root_element = kv.second.ToString();
-		} else if (kv.first == "record_element") {
-			// XPath or tag name for elements that should be rows. NULL leaves it unset.
-			std::string record_value = kv.second.IsNull() ? "" : kv.second.ToString();
-			// Convert simple tag names to XPath
-			if (!record_value.empty() && record_value.find('/') == std::string::npos) {
-				record_value = "//" + record_value;
-			}
-			schema_options.record_element = record_value;
-		} else if (kv.first == "force_list") {
-			schema_options.force_list = ParseForceList(kv.second);
-		} else if (kv.first == "attr_mode") {
-			schema_options.attr_mode = kv.second.ToString();
-		} else if (kv.first == "attr_prefix") {
-			schema_options.attr_prefix = kv.second.ToString();
-		} else if (kv.first == "text_key") {
-			schema_options.text_key = kv.second.ToString();
-		} else if (kv.first == "namespaces") {
-			schema_options.namespaces = kv.second.ToString();
-		} else if (kv.first == "empty_elements") {
-			schema_options.empty_elements = ParseEmptyElementsParameter(kv.second, "read_xml");
-		} else if (kv.first == "numeric_inference") {
-			schema_options.exact_numeric = ParseNumericInferenceParameter(kv.second, "read_xml");
-		} else if (kv.first == "auto_detect") {
-			schema_options.auto_detect = kv.second.GetValue<bool>();
-			auto_detect_true = schema_options.auto_detect;
-		} else if (kv.first == "inference_mode") {
-			schema_options.inference_mode = ParseInferenceModeParameter(kv.second, "read_xml");
-		} else if (kv.first == "max_depth") {
-			schema_options.max_depth = kv.second.GetValue<int32_t>();
-		} else if (kv.first == "sample_size") {
-			// #102: how many element values the type sniffer inspects before locking a column's
-			// type. <= 0 samples every value (always-correct detection at the cost of a full scan
-			// at bind time).
-			schema_options.sample_size = kv.second.GetValue<int32_t>();
-		} else if (kv.first == "unnest_as") {
-			auto unnest_mode = kv.second.ToString();
-			if (unnest_mode == "columns") {
-				schema_options.unnest_as_columns = true;
-			} else if (unnest_mode == "struct") {
-				schema_options.unnest_as_columns = false; // Future: implement struct mode
-			} else {
-				throw BinderException("read_xml \"unnest_as\" parameter must be 'columns' or 'struct', got: '%s'",
-				                      unnest_mode);
-			}
-		} else if (kv.first == "all_varchar") {
-			schema_options.all_varchar = kv.second.GetValue<bool>();
-		} else if (kv.first == "auto_type_candidates") {
-			ParseAutoTypeCandidatesParameter(kv.second, context, "read_xml", schema_options.auto_type_candidates);
-		} else if (kv.first == "datetime_format") {
-			// Handle both VARCHAR and LIST(VARCHAR)
-			std::vector<std::string> all_formats;
-			if (kv.second.type().id() == LogicalTypeId::VARCHAR) {
-				auto resolved = ResolveDatetimeFormat(kv.second.ToString());
-				all_formats.insert(all_formats.end(), resolved.begin(), resolved.end());
-			} else if (kv.second.type().id() == LogicalTypeId::LIST) {
-				auto &list_children = ListValue::GetChildren(kv.second);
-				for (const auto &child : list_children) {
-					if (!child.IsNull() && child.type().id() == LogicalTypeId::VARCHAR) {
-						auto resolved = ResolveDatetimeFormat(child.ToString());
-						all_formats.insert(all_formats.end(), resolved.begin(), resolved.end());
-					}
-				}
-			} else {
-				throw BinderException("datetime_format must be a VARCHAR or LIST(VARCHAR)");
-			}
-			// Validate all format strings
-			for (const auto &fmt : all_formats) {
-				XMLSchemaInference::ValidateDatetimeFormatString(fmt);
-			}
-			schema_options.datetime_format_candidates = all_formats;
-			// 'auto' is default — only mark explicit if user specified something else
-			bool is_auto = false;
-			if (kv.second.type().id() == LogicalTypeId::VARCHAR && kv.second.ToString() == "auto") {
-				is_auto = true;
-			}
-			schema_options.has_explicit_datetime_format = !is_auto;
-			// If 'none' was specified, disable temporal detection
-			if (all_formats.empty()) {
-				schema_options.temporal_detection = false;
-			}
-			// Explicit datetime_format overrides temporal_detection=false
-			if (!all_formats.empty()) {
-				schema_options.temporal_detection = true;
-			}
-		} else if (kv.first == "nullstr") {
-			ParseNullstrParameter(kv.second, "read_xml", schema_options.null_strings);
-		} else if (kv.first == "streaming") {
-			schema_options.streaming = kv.second.GetValue<bool>();
-		} else if (kv.first == "preserve_whitespace") {
-			schema_options.preserve_whitespace = kv.second.GetValue<bool>();
-		} else if (kv.first == "columns") {
-			// Handle explicit column schema specification (like JSON extension)
-			auto &child_type = kv.second.type();
-			if (child_type.id() != LogicalTypeId::STRUCT) {
-				throw BinderException("read_xml \"columns\" parameter requires a struct as input.");
-			}
-			auto &struct_children = StructValue::GetChildren(kv.second);
-			D_ASSERT(StructType::GetChildCount(child_type) == struct_children.size());
-
-			for (idx_t i = 0; i < struct_children.size(); i++) {
-				auto &name = StructType::GetChildName(child_type, i);
-				auto &val = struct_children[i];
-				if (val.IsNull()) {
-					throw BinderException("read_xml \"columns\" parameter type specification cannot be NULL.");
-				}
-				if (val.type().id() != LogicalTypeId::VARCHAR) {
-					throw BinderException("read_xml \"columns\" parameter type specification must be VARCHAR.");
-				}
-
-				// Parse the type string using DuckDB's type parser
-				auto logical_type = TransformStringToLogicalType(StringValue::Get(val), context);
-
-				return_types.push_back(logical_type);
-				names.push_back(CompatMakeName(CompatIdentifierName(name)));
-			}
-
-			if (return_types.empty()) {
-				throw BinderException("read_xml \"columns\" parameter needs at least one column.");
-			}
-
-			// Store explicit schema in function data
-			result->has_explicit_schema = true;
-			result->column_names = CompatNamesToStrings(names);
-			result->column_types = return_types;
-
-			has_explicit_columns = true;
-		}
-	}
-
-	// Check for conflicting parameters
-	if (has_explicit_columns && schema_options.all_varchar) {
-		throw BinderException("read_xml cannot use both \"columns\" parameter and \"all_varchar\" option. "
-		                      "Use \"all_varchar\" for automatic schema inference, or specify explicit column types.");
-	}
-	CheckAutoTypeCandidatesConflicts(schema_options, has_explicit_columns, "read_xml");
-	CheckInferenceModeConflicts(schema_options, auto_detect_true, false, "read_xml");
-
-	// Store schema options in bind_data for use during execution
-	// Inferred numeric columns admit only text they can reproduce. A `columns :=` type is the user's cast.
-	schema_options.lossless_numeric_text = !has_explicit_columns && schema_options.exact_numeric;
-	result->schema_options = schema_options;
-
-	// Perform schema inference only if no explicit columns were provided
-	if (!has_explicit_columns && schema_options.inference_mode == "none") {
-		BindOpaqueRecordColumn(*result, ParseMode::XML, return_types, names);
-	} else if (!has_explicit_columns) {
-		try {
-			// Determine which files to scan for schema inference
-			std::vector<std::string> files_to_scan;
-			if (result->union_by_name || result->schema_sample_files < 0) {
-				// union_by_name (or sample_files := -1): sample every file for a full union schema
-				files_to_scan = result->files;
-			} else {
-				// Sample a bounded number of files (default schema_sample_files) so the inferred
-				// schema reflects columns/types beyond the first file, without opening the whole glob.
-				idx_t limit = result->schema_sample_files < 1 ? 1 : static_cast<idx_t>(result->schema_sample_files);
-				idx_t n = MinValue<idx_t>(result->files.size(), limit);
-				for (idx_t i = 0; i < n; i++) {
-					files_to_scan.push_back(result->files[i]);
-				}
-			}
-
-			// Map to track all unique columns and their types across files
-			std::unordered_map<std::string, LogicalType> union_schema;
-			std::unordered_map<std::string, std::string> union_formats; // Per-column winning datetime format
-			std::unordered_map<std::string, bool> union_fits_double;
-			std::vector<std::string> column_order; // Track order of first appearance
-
-			auto file_results = InferFilesColumns(context, fs, files_to_scan, *result, schema_options, ParseMode::XML);
-			for (auto &file_result : file_results) {
-				if (ResolveFileInference(file_result)) {
-					MergeInferredColumns(file_result.columns, union_schema, union_formats, union_fits_double,
-					                     column_order, schema_options);
-				}
-			}
-			CheckRecordElementMatched(file_results, files_to_scan, result->files.size(), schema_options, "read_xml");
-
-			// Convert union schema to return types
-			if (!union_schema.empty()) {
-				for (const auto &col_name : column_order) {
-					names.push_back(CompatMakeName(col_name));
-					return_types.push_back(XMLSchemaInference::ResolveUnknownTypes(union_schema[col_name]));
-				}
-
-				// Always store schema for execution to ensure consistent column ordering
-				// across multiple files (fixes non-determinism from unordered_map iteration)
-				result->has_explicit_schema = true;
-				result->column_names = CompatNamesToStrings(names);
-				result->column_types = return_types;
-				// Store per-column datetime formats for use during extraction
-				result->column_datetime_formats.resize(names.size());
-				for (size_t i = 0; i < names.size(); i++) {
-					auto fmt_it = union_formats.find(CompatIdentifierName(names[i]));
-					result->column_datetime_formats[i] = (fmt_it != union_formats.end()) ? fmt_it->second : "";
-				}
-				RenameCaseDuplicateNames(names);
-			} else {
-				// Fallback to simple schema if no columns were inferred
-				return_types.push_back(XMLTypes::XMLType());
-				names.push_back("xml");
-			}
-
-		} catch (const OutOfMemoryException &) {
-			throw;
-		} catch (const Exception &e) {
-			if (!result->ignore_errors) {
-				throw;
-			}
-			// Fallback to simple schema on any error
-			return_types.push_back(XMLTypes::XMLType());
-			names.push_back("xml");
-		}
-
-		// Ensure we have at least one column if inference failed
-		if (return_types.empty()) {
-			return_types.push_back(XMLTypes::XMLType());
-			names.push_back("xml");
-		}
-	}
-
-	// Add filename column at the beginning if requested
-	// Note: Only add to output schema (names/return_types), NOT to stored schema
-	// (column_names/column_types) which is used for data extraction
-	if (result->include_filename) {
-		names.insert(names.begin(), "filename");
-		return_types.insert(return_types.begin(), LogicalType::VARCHAR);
-	}
-
-	return std::move(result);
+	return ReadDocumentBind(context, input, return_types, names, ParseMode::XML);
 }
 
 unique_ptr<GlobalTableFunctionState> XMLReaderFunctions::ReadXMLInit(ClientContext &context,
@@ -2269,99 +1986,9 @@ void XMLReaderFunctions::Register(ExtensionLoader &loader) {
 		loader.RegisterFunction(std::move(info));
 	}
 
-	// Register read_xml table function with schema inference (supports both VARCHAR and VARCHAR[])
-	TableFunctionSet read_xml_set("read_xml");
-
-	// Variant 1: Single string parameter
-	TableFunction read_xml_single("read_xml", {LogicalType::VARCHAR}, ReadXMLFunction, ReadXMLBind, ReadXMLInit);
-	DeclareNamedParameters(read_xml_single, {
-	                                            {"ignore_errors", LogicalType::BOOLEAN},
-	                                            {"maximum_file_size", LogicalType::BIGINT},
-	                                            {"compression", LogicalType::VARCHAR},
-	                                            {"union_by_name", LogicalType::BOOLEAN},
-	                                            {"filename", LogicalType::BOOLEAN},
-	                                        });
-	// Schema inference parameters
-	ExtendNamedParameters(
-	    read_xml_single,
-	    {
-	        {"root_element", LogicalType::VARCHAR},
-	        {"attr_mode", LogicalType::VARCHAR},         // 'columns' | 'prefixed' | 'map' | 'discard'
-	        {"attr_prefix", LogicalType::VARCHAR},       // Prefix for attributes when attr_mode='prefixed'
-	        {"text_key", LogicalType::VARCHAR},          // Key for mixed text content
-	        {"namespaces", LogicalType::VARCHAR},        // 'strip' | 'expand' | 'keep'
-	        {"empty_elements", LogicalType::VARCHAR},    // 'null' | 'string' | 'object'
-	        {"numeric_inference", LogicalType::VARCHAR}, // 'exact' | 'lenient'
-	        {"auto_detect", LogicalType::BOOLEAN},
-	        {"max_depth", LogicalType::INTEGER},
-	        {"sample_size", LogicalType::INTEGER},
-	        {"inference_mode", LogicalType::VARCHAR},
-	        {"sample_files", LogicalType::BIGINT},
-	        {"unnest_as", LogicalType::VARCHAR},      // 'columns' (default) or 'struct' (future)
-	        {"record_element", LogicalType::VARCHAR}, // XPath or tag name for elements that should be rows
-	        {"force_list", LogicalType::ANY}, // VARCHAR or LIST(VARCHAR): element names that should always be LIST type
-	    });
-	// Explicit schema specification (like JSON extension)
-	ExtendNamedParameters(read_xml_single, {
-	                                           {"columns", LogicalType::ANY},
-	                                           {"all_varchar", LogicalType::BOOLEAN},
-	                                           {"auto_type_candidates", LogicalType::ANY},
-	                                           {"datetime_format", LogicalType::ANY}, // VARCHAR or LIST(VARCHAR)
-	                                           {"nullstr", LogicalType::ANY},
-	                                           {"streaming", LogicalType::BOOLEAN},
-	                                           {"preserve_whitespace", LogicalType::BOOLEAN},
-	                                       });
-	read_xml_single.init_local = ReadDocumentInitLocal;
-	read_xml_single.get_partition_data = ReadDocumentGetPartitionData;
-	read_xml_single.projection_pushdown = true;
-	read_xml_single.get_virtual_columns = ReadDocumentGetVirtualColumns;
-	read_xml_set.AddFunction(read_xml_single);
-
-	// Variant 2: Array of strings parameter
-	TableFunction read_xml_array("read_xml", {LogicalType::LIST(LogicalType::VARCHAR)}, ReadXMLFunction, ReadXMLBind,
-	                             ReadXMLInit);
-	DeclareNamedParameters(read_xml_array, {
-	                                           {"ignore_errors", LogicalType::BOOLEAN},
-	                                           {"maximum_file_size", LogicalType::BIGINT},
-	                                           {"compression", LogicalType::VARCHAR},
-	                                           {"union_by_name", LogicalType::BOOLEAN},
-	                                           {"filename", LogicalType::BOOLEAN},
-	                                       });
-	// Schema inference parameters
-	ExtendNamedParameters(
-	    read_xml_array,
-	    {
-	        {"root_element", LogicalType::VARCHAR},
-	        {"attr_mode", LogicalType::VARCHAR},         // 'columns' | 'prefixed' | 'map' | 'discard'
-	        {"attr_prefix", LogicalType::VARCHAR},       // Prefix for attributes when attr_mode='prefixed'
-	        {"text_key", LogicalType::VARCHAR},          // Key for mixed text content
-	        {"namespaces", LogicalType::VARCHAR},        // 'strip' | 'expand' | 'keep'
-	        {"empty_elements", LogicalType::VARCHAR},    // 'null' | 'string' | 'object'
-	        {"numeric_inference", LogicalType::VARCHAR}, // 'exact' | 'lenient'
-	        {"auto_detect", LogicalType::BOOLEAN},
-	        {"max_depth", LogicalType::INTEGER},
-	        {"sample_size", LogicalType::INTEGER},
-	        {"inference_mode", LogicalType::VARCHAR},
-	        {"sample_files", LogicalType::BIGINT},
-	        {"unnest_as", LogicalType::VARCHAR},      // 'columns' (default) or 'struct' (future)
-	        {"record_element", LogicalType::VARCHAR}, // XPath or tag name for elements that should be rows
-	        {"force_list", LogicalType::ANY}, // VARCHAR or LIST(VARCHAR): element names that should always be LIST type
-	    });
-	// Explicit schema specification (like JSON extension)
-	ExtendNamedParameters(read_xml_array, {
-	                                          {"columns", LogicalType::ANY},
-	                                          {"all_varchar", LogicalType::BOOLEAN},
-	                                          {"auto_type_candidates", LogicalType::ANY},
-	                                          {"datetime_format", LogicalType::ANY}, // VARCHAR or LIST(VARCHAR)
-	                                          {"nullstr", LogicalType::ANY},
-	                                          {"streaming", LogicalType::BOOLEAN},
-	                                          {"preserve_whitespace", LogicalType::BOOLEAN},
-	                                      });
-	read_xml_array.init_local = ReadDocumentInitLocal;
-	read_xml_array.get_partition_data = ReadDocumentGetPartitionData;
-	read_xml_array.projection_pushdown = true;
-	read_xml_array.get_virtual_columns = ReadDocumentGetVirtualColumns;
-	read_xml_set.AddFunction(read_xml_array);
+	// Register read_xml: a single-file reader with schema inference, wrapped in DuckDB's multi-file reader (#292)
+	auto read_xml_set = GetReadDocumentFunctionSet(
+	    TableFunction("read_xml", {LogicalType::VARCHAR}, ReadXMLFunction, ReadXMLBind, ReadXMLInit), ParseMode::XML);
 
 	{
 		CreateTableFunctionInfo info(std::move(read_xml_set));
@@ -2376,97 +2003,10 @@ void XMLReaderFunctions::Register(ExtensionLoader &loader) {
 		loader.RegisterFunction(std::move(info));
 	}
 
-	// Register read_html table function for reading HTML files (supports both VARCHAR and VARCHAR[])
-	TableFunctionSet read_html_set("read_html");
-
-	// Variant 1: Single string parameter
-	TableFunction read_html_single("read_html", {LogicalType::VARCHAR}, ReadHTMLFunction, ReadHTMLBind, ReadHTMLInit);
-	DeclareNamedParameters(read_html_single, {
-	                                             {"ignore_errors", LogicalType::BOOLEAN},
-	                                             {"maximum_file_size", LogicalType::BIGINT},
-	                                             {"compression", LogicalType::VARCHAR},
-	                                             {"union_by_name", LogicalType::BOOLEAN},
-	                                             {"filename", LogicalType::BOOLEAN},
-	                                         });
-	// Schema inference parameters (same as read_xml for API consistency)
-	ExtendNamedParameters(
-	    read_html_single,
-	    {
-	        {"root_element", LogicalType::VARCHAR},
-	        {"attr_mode", LogicalType::VARCHAR},         // 'columns' | 'prefixed' | 'map' | 'discard'
-	        {"attr_prefix", LogicalType::VARCHAR},       // Prefix for attributes when attr_mode='prefixed'
-	        {"text_key", LogicalType::VARCHAR},          // Key for mixed text content
-	        {"namespaces", LogicalType::VARCHAR},        // 'strip' | 'expand' | 'keep'
-	        {"empty_elements", LogicalType::VARCHAR},    // 'null' | 'string' | 'object'
-	        {"numeric_inference", LogicalType::VARCHAR}, // 'exact' | 'lenient'
-	        {"auto_detect", LogicalType::BOOLEAN},
-	        {"max_depth", LogicalType::INTEGER},
-	        {"sample_size", LogicalType::INTEGER},
-	        {"inference_mode", LogicalType::VARCHAR},
-	        {"sample_files", LogicalType::BIGINT},
-	        {"unnest_as", LogicalType::VARCHAR},      // 'columns' (default) or 'struct' (future)
-	        {"record_element", LogicalType::VARCHAR}, // XPath or tag name for elements that should be rows
-	        {"force_list", LogicalType::ANY}, // VARCHAR or LIST(VARCHAR): element names that should always be LIST type
-	    });
-	// Explicit schema specification (like JSON extension)
-	ExtendNamedParameters(read_html_single, {
-	                                            {"columns", LogicalType::ANY},
-	                                            {"all_varchar", LogicalType::BOOLEAN},
-	                                            {"auto_type_candidates", LogicalType::ANY},
-	                                            {"datetime_format", LogicalType::ANY}, // VARCHAR or LIST(VARCHAR)
-	                                            {"nullstr", LogicalType::ANY},
-	                                            {"preserve_whitespace", LogicalType::BOOLEAN},
-	                                        });
-	read_html_single.init_local = ReadDocumentInitLocal;
-	read_html_single.get_partition_data = ReadDocumentGetPartitionData;
-	read_html_single.projection_pushdown = true;
-	read_html_single.get_virtual_columns = ReadDocumentGetVirtualColumns;
-	read_html_set.AddFunction(read_html_single);
-
-	// Variant 2: Array of strings parameter
-	TableFunction read_html_array("read_html", {LogicalType::LIST(LogicalType::VARCHAR)}, ReadHTMLFunction,
-	                              ReadHTMLBind, ReadHTMLInit);
-	DeclareNamedParameters(read_html_array, {
-	                                            {"ignore_errors", LogicalType::BOOLEAN},
-	                                            {"maximum_file_size", LogicalType::BIGINT},
-	                                            {"compression", LogicalType::VARCHAR},
-	                                            {"union_by_name", LogicalType::BOOLEAN},
-	                                            {"filename", LogicalType::BOOLEAN},
-	                                        });
-	// Schema inference parameters (same as read_xml for API consistency)
-	ExtendNamedParameters(
-	    read_html_array,
-	    {
-	        {"root_element", LogicalType::VARCHAR},
-	        {"attr_mode", LogicalType::VARCHAR},         // 'columns' | 'prefixed' | 'map' | 'discard'
-	        {"attr_prefix", LogicalType::VARCHAR},       // Prefix for attributes when attr_mode='prefixed'
-	        {"text_key", LogicalType::VARCHAR},          // Key for mixed text content
-	        {"namespaces", LogicalType::VARCHAR},        // 'strip' | 'expand' | 'keep'
-	        {"empty_elements", LogicalType::VARCHAR},    // 'null' | 'string' | 'object'
-	        {"numeric_inference", LogicalType::VARCHAR}, // 'exact' | 'lenient'
-	        {"auto_detect", LogicalType::BOOLEAN},
-	        {"max_depth", LogicalType::INTEGER},
-	        {"sample_size", LogicalType::INTEGER},
-	        {"inference_mode", LogicalType::VARCHAR},
-	        {"sample_files", LogicalType::BIGINT},
-	        {"unnest_as", LogicalType::VARCHAR},      // 'columns' (default) or 'struct' (future)
-	        {"record_element", LogicalType::VARCHAR}, // XPath or tag name for elements that should be rows
-	        {"force_list", LogicalType::ANY}, // VARCHAR or LIST(VARCHAR): element names that should always be LIST type
-	    });
-	// Explicit schema specification (like JSON extension)
-	ExtendNamedParameters(read_html_array, {
-	                                           {"columns", LogicalType::ANY},
-	                                           {"all_varchar", LogicalType::BOOLEAN},
-	                                           {"auto_type_candidates", LogicalType::ANY},
-	                                           {"datetime_format", LogicalType::ANY}, // VARCHAR or LIST(VARCHAR)
-	                                           {"nullstr", LogicalType::ANY},
-	                                           {"preserve_whitespace", LogicalType::BOOLEAN},
-	                                       });
-	read_html_array.init_local = ReadDocumentInitLocal;
-	read_html_array.get_partition_data = ReadDocumentGetPartitionData;
-	read_html_array.projection_pushdown = true;
-	read_html_array.get_virtual_columns = ReadDocumentGetVirtualColumns;
-	read_html_set.AddFunction(read_html_array);
+	// Register read_html: as read_xml, with the HTML parser
+	auto read_html_set = GetReadDocumentFunctionSet(
+	    TableFunction("read_html", {LogicalType::VARCHAR}, ReadHTMLFunction, ReadHTMLBind, ReadHTMLInit),
+	    ParseMode::HTML);
 
 	{
 		CreateTableFunctionInfo info(std::move(read_html_set));
