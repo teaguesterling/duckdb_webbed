@@ -56,6 +56,12 @@
 #if __has_include("duckdb/parser/tableref.hpp")
 #include "duckdb/parser/tableref.hpp"
 #endif
+#include "duckdb/main/client_context.hpp"
+#include "duckdb/main/client_context_state.hpp"
+// DuckDB main only: declares Context::GetRegisteredState (see GetRegisteredState below).
+#if __has_include("duckdb/main/context.hpp")
+#include "duckdb/main/context.hpp"
+#endif
 
 namespace duckdb {
 
@@ -314,6 +320,29 @@ inline void SetScalarFunctionVarArgsImpl(FUNC &func, LogicalType varargs, std::f
 }
 inline void SetScalarFunctionVarArgs(ScalarFunction &func, LogicalType varargs) {
 	SetScalarFunctionVarArgsImpl(func, std::move(varargs), CompatHasSetVarArgs<ScalarFunction>());
+}
+
+// --- Per-connection registered state (#311) ---
+// duckdb/duckdb#28314 (merged 2026-11-04, 5632eb73) moved ClientContext::registered_state into
+// the new Context class; #28417 then renamed the accessor to ClientContext::GetContext(). On
+// DuckDB main the manager is context.GetContext().GetRegisteredState(); v2.0.1 and
+// v2.0-cyanoptera still have the public member. Probed on the member itself, the thing that
+// moved. Both overloads are templates for the reason given at CompatHasSetVarArgs above.
+template <class T, class = void>
+struct CompatHasRegisteredStateMember : std::false_type {};
+template <class T>
+struct CompatHasRegisteredStateMember<T, decltype(void(std::declval<T &>().registered_state))> : std::true_type {};
+
+template <class CTX>
+inline RegisteredStateManager &GetRegisteredStateImpl(CTX &context, std::true_type) {
+	return *context.registered_state;
+}
+template <class CTX>
+inline RegisteredStateManager &GetRegisteredStateImpl(CTX &context, std::false_type) {
+	return context.GetContext().GetRegisteredState();
+}
+inline RegisteredStateManager &GetRegisteredState(ClientContext &context) {
+	return GetRegisteredStateImpl(context, CompatHasRegisteredStateMember<ClientContext>());
 }
 
 // --- Vector helpers ---
