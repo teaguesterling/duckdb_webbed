@@ -115,6 +115,10 @@ Error changes in the readers. No query results change.
 - A parse error's element path cuts each element name to 256 bytes and marks the cut with ``...``
   (#295). A streamed read accepts very long names, and one 5,000,000-byte name made a 5 MB
   error message.
+- A test pins issue #285: a file over ``maximum_file_size`` streams in ``read_xml`` and returns
+  the rows of a DOM read, and ``read_xml_objects`` raises the size error that names
+  ``maximum_file_size``. The reported 69 MB ``compo.xml`` reads the same from local disk and over
+  HTTP with range reads. The bare "SAX parsing error" text is gone since #289.
 
 New parameter. The default output does not change.
 
@@ -125,7 +129,9 @@ New parameter. The default output does not change.
   too (#301), so a full read peaked at 0.1 GB against 3.0 to 5.8 GB under ``'dom'``. ``'none'`` reads no file at bind:
   one column, ``xml`` (``html`` in ``read_html``), holds each record element whole, for the XPath
   functions. ``auto_detect`` is
-  documented as what it is: accepted, with no effect.
+  documented as what it is: accepted, with no effect. The function reference and the README
+  said it enabled schema detection; they now say it is ignored and point to ``inference_mode``. A
+  test pins that ``auto_detect := false`` returns the same columns and rows as no option.
 
 Performance in the readers. A query that returned rows returns the same rows.
 

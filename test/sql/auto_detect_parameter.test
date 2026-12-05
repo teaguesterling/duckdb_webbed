@@ -1,0 +1,100 @@
+# name: test/sql/auto_detect_parameter.test
+# description: auto_detect is accepted for compatibility with DuckDB's other readers and changes nothing. auto_detect := false must give the same columns and rows as no option, so a query written for read_csv or read_json does not silently get a different result. To skip inference, inference_mode := 'none' is the parameter.
+# group: [sql]
+
+require webbed
+
+# =============================================================================
+# read_xml: the same columns and the same rows
+# =============================================================================
+
+query I
+SELECT (SELECT list(column_name || ':' || column_type) FROM (DESCRIBE SELECT * FROM read_xml('test/xml/simple.xml')))
+    = (SELECT list(column_name || ':' || column_type) FROM (DESCRIBE SELECT * FROM read_xml('test/xml/simple.xml', auto_detect := false)));
+----
+true
+
+query I
+SELECT count(*) FROM (
+    (SELECT * FROM read_xml('test/xml/simple.xml') EXCEPT ALL SELECT * FROM read_xml('test/xml/simple.xml', auto_detect := false))
+    UNION ALL
+    (SELECT * FROM read_xml('test/xml/simple.xml', auto_detect := false) EXCEPT ALL SELECT * FROM read_xml('test/xml/simple.xml')));
+----
+0
+
+# Types are still inferred: price is a number, not text
+query T
+SELECT typeof(price) FROM read_xml('test/xml/simple.xml', auto_detect := false) LIMIT 1;
+----
+DOUBLE
+
+# A file over maximum_file_size infers from a stream; auto_detect := false changes that pass neither
+query I
+SELECT (SELECT list(column_name || ':' || column_type) FROM (DESCRIBE SELECT * FROM read_xml('test/xml/simple.xml', maximum_file_size := 100)))
+    = (SELECT list(column_name || ':' || column_type) FROM (DESCRIBE SELECT * FROM read_xml('test/xml/simple.xml', maximum_file_size := 100, auto_detect := false)));
+----
+true
+
+query I
+SELECT count(*) FROM (
+    (SELECT * FROM read_xml('test/xml/simple.xml', maximum_file_size := 100) EXCEPT ALL SELECT * FROM read_xml('test/xml/simple.xml', maximum_file_size := 100, auto_detect := false))
+    UNION ALL
+    (SELECT * FROM read_xml('test/xml/simple.xml', maximum_file_size := 100, auto_detect := false) EXCEPT ALL SELECT * FROM read_xml('test/xml/simple.xml', maximum_file_size := 100)));
+----
+0
+
+# =============================================================================
+# read_html: the same columns and the same rows
+# =============================================================================
+
+query I
+SELECT (SELECT list(column_name || ':' || column_type) FROM (DESCRIBE SELECT * FROM read_html('test/html/simple.html')))
+    = (SELECT list(column_name || ':' || column_type) FROM (DESCRIBE SELECT * FROM read_html('test/html/simple.html', auto_detect := false)));
+----
+true
+
+query I
+SELECT count(*) FROM (
+    (SELECT * FROM read_html('test/html/simple.html') EXCEPT ALL SELECT * FROM read_html('test/html/simple.html', auto_detect := false))
+    UNION ALL
+    (SELECT * FROM read_html('test/html/simple.html', auto_detect := false) EXCEPT ALL SELECT * FROM read_html('test/html/simple.html')));
+----
+0
+
+# =============================================================================
+# parse_xml and parse_html: the same columns and the same rows
+# =============================================================================
+
+query I
+SELECT count(*) FROM (
+    (SELECT * FROM parse_xml('<r><i><n>1</n><s>a</s></i><i><n>2</n><s>b</s></i></r>')
+     EXCEPT ALL SELECT * FROM parse_xml('<r><i><n>1</n><s>a</s></i><i><n>2</n><s>b</s></i></r>', auto_detect := false))
+    UNION ALL
+    (SELECT * FROM parse_xml('<r><i><n>1</n><s>a</s></i><i><n>2</n><s>b</s></i></r>', auto_detect := false)
+     EXCEPT ALL SELECT * FROM parse_xml('<r><i><n>1</n><s>a</s></i><i><n>2</n><s>b</s></i></r>')));
+----
+0
+
+query T
+SELECT typeof(n) FROM parse_xml('<r><i><n>1</n><s>a</s></i><i><n>2</n><s>b</s></i></r>', auto_detect := false) LIMIT 1;
+----
+INTEGER
+
+query I
+SELECT count(*) FROM (
+    (SELECT * FROM parse_html('<html><body><p>1</p><p>2</p></body></html>')
+     EXCEPT ALL SELECT * FROM parse_html('<html><body><p>1</p><p>2</p></body></html>', auto_detect := false))
+    UNION ALL
+    (SELECT * FROM parse_html('<html><body><p>1</p><p>2</p></body></html>', auto_detect := false)
+     EXCEPT ALL SELECT * FROM parse_html('<html><body><p>1</p><p>2</p></body></html>')));
+----
+0
+
+# =============================================================================
+# inference_mode := 'none' is how to skip inference; auto_detect := false is accepted with it
+# =============================================================================
+
+query I
+SELECT count(*) FROM read_xml('test/xml/simple.xml', record_element := 'book', inference_mode := 'none', auto_detect := false);
+----
+2
