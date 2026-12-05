@@ -529,7 +529,7 @@ static shared_ptr<FileInferenceResult> InferFileColumnsInSlot(ClientContext &con
                                                               const XMLSchemaOptions &schema_options, ParseMode mode,
                                                               const char *function_name) {
 	auto result = make_shared_ptr<FileInferenceResult>();
-	auto slots = context.registered_state->GetOrCreate<InferenceSlots>(InferenceSlots::KEY);
+	auto slots = GetRegisteredState(context).GetOrCreate<InferenceSlots>(InferenceSlots::KEY);
 	auto limit = InferenceTaskCount(context, NumericLimits<idx_t>::Maximum(), bind_data.max_file_size);
 	InferenceSlot slot(*slots, limit);
 	DUCKDB_LOG_DEBUG(context,
