@@ -1262,14 +1262,18 @@ void XMLReaderFunctions::ReadDocumentFunction(ClientContext &context, TableFunct
 			if (!lstate.file_loaded) {
 				auto file_handle = OpenXMLFile(fs, filename, bind_data.compression);
 				bool parse_from_handle = ParsesFromHandle(*file_handle);
+				bool can_stream = schema_options.streaming && !is_html &&
+				                  !HasComplexXPath(schema_options.record_element) &&
+				                  !SchemaHasUnsupportedSAXType(bind_data.column_types);
+				// inference_mode := 'sax' streams the scan as well as inference, so no file is held whole (#301)
+				bool stream_always = can_stream && schema_options.inference_mode == "sax";
 				string content;
-				bool fits = parse_from_handle ? file_handle->GetFileSize() <= bind_data.max_file_size
-				                              : ReadXMLFile(*file_handle, bind_data.max_file_size, content);
+				bool fits =
+				    stream_always || (parse_from_handle ? file_handle->GetFileSize() <= bind_data.max_file_size
+				                                        : ReadXMLFile(*file_handle, bind_data.max_file_size, content));
 
 				// A file over the size limit streams through SAX when the read allows it
-				bool use_sax = !fits && schema_options.streaming && !is_html &&
-				               !HasComplexXPath(schema_options.record_element) &&
-				               !SchemaHasUnsupportedSAXType(bind_data.column_types);
+				bool use_sax = stream_always || (!fits && can_stream);
 
 				if (!fits && !use_sax) {
 					if (!bind_data.ignore_errors) {
@@ -1413,8 +1417,8 @@ void XMLReaderFunctions::ReadDocumentFunction(ClientContext &context, TableFunct
 
 				if (!lstate.sax_parse_complete) {
 					while (true) {
-						// Fail-closed (ignore_errors=false): emit as records complete. A later parse
-						// error aborts the query, so prefix rows never become a result.
+						// ignore_errors=false: emit as records complete. A later parse error aborts
+						// the query, unless a LIMIT stops the scan first: then prefix rows are the result.
 						// ignore_errors: withhold until the whole file is well-formed so a truncated
 						// or trailing-garbage file matches DOM (skip the file, no prefix rows).
 						if (!bind_data.ignore_errors) {

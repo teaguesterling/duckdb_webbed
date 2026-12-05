@@ -172,3 +172,75 @@ SELECT count(*) FROM (
 
 endloop
 
+
+
+# -----------------------------------------------------------------------------
+# Issue 301: under 'sax' the scan streams too, so every row check above compares the
+# streamed scan with the DOM scan. Each fixture is far below the default
+# maximum_file_size (16 MB), so 'dom' scans by DOM. These cases add options the loops
+# do not set. Each returns the number of rows found in only one scan, then the row
+# count, so two empty reads cannot pass.
+# -----------------------------------------------------------------------------
+
+# A tag name as record_element
+query II
+WITH d AS (FROM read_xml('test/xml/sax_record_selection.xml', record_element := 'item', inference_mode := 'dom')),
+     s AS (FROM read_xml('test/xml/sax_record_selection.xml', record_element := 'item', inference_mode := 'sax'))
+SELECT (SELECT count(*) FROM (FROM d EXCEPT ALL FROM s)) + (SELECT count(*) FROM (FROM s EXCEPT ALL FROM d)), (SELECT count(*) FROM s);
+----
+0	2
+
+# A path of element names as record_element
+query II
+WITH d AS (FROM read_xml('test/xml/sax_record_selection.xml', record_element := '/doc/items/item', inference_mode := 'dom')),
+     s AS (FROM read_xml('test/xml/sax_record_selection.xml', record_element := '/doc/items/item', inference_mode := 'sax'))
+SELECT (SELECT count(*) FROM (FROM d EXCEPT ALL FROM s)) + (SELECT count(*) FROM (FROM s EXCEPT ALL FROM d)), (SELECT count(*) FROM s);
+----
+0	2
+
+# A record inside a record stays part of the outer one
+query II
+WITH d AS (FROM read_xml('test/xml/record_shapes/nested_rec.xml', record_element := 'item', inference_mode := 'dom')),
+     s AS (FROM read_xml('test/xml/record_shapes/nested_rec.xml', record_element := 'item', inference_mode := 'sax'))
+SELECT (SELECT count(*) FROM (FROM d EXCEPT ALL FROM s)) + (SELECT count(*) FROM (FROM s EXCEPT ALL FROM d)), (SELECT count(*) FROM s);
+----
+0	2
+
+# xsi:nil, with a record_element
+query II
+WITH d AS (FROM read_xml('test/xml/xsi_nil/cases.xml', record_element := 'r', inference_mode := 'dom')),
+     s AS (FROM read_xml('test/xml/xsi_nil/cases.xml', record_element := 'r', inference_mode := 'sax'))
+SELECT (SELECT count(*) FROM (FROM d EXCEPT ALL FROM s)) + (SELECT count(*) FROM (FROM s EXCEPT ALL FROM d)), (SELECT count(*) FROM s);
+----
+0	2
+
+# filename, over several files
+query II
+WITH d AS (FROM read_xml(['test/xml/union_file1.xml', 'test/xml/union_file2.xml'], union_by_name := true, filename := true, inference_mode := 'dom')),
+     s AS (FROM read_xml(['test/xml/union_file1.xml', 'test/xml/union_file2.xml'], union_by_name := true, filename := true, inference_mode := 'sax'))
+SELECT (SELECT count(*) FROM (FROM d EXCEPT ALL FROM s)) + (SELECT count(*) FROM (FROM s EXCEPT ALL FROM d)), (SELECT count(*) FROM s);
+----
+0	4
+
+# A projection of one column, and of filename alone
+query II
+WITH d AS (SELECT title FROM read_xml('test/xml/simple.xml', inference_mode := 'dom')),
+     s AS (SELECT title FROM read_xml('test/xml/simple.xml', inference_mode := 'sax'))
+SELECT (SELECT count(*) FROM (FROM d EXCEPT ALL FROM s)) + (SELECT count(*) FROM (FROM s EXCEPT ALL FROM d)), (SELECT count(*) FROM s);
+----
+0	2
+
+query II
+WITH d AS (SELECT filename FROM read_xml('test/xml/simple.xml', filename := true, inference_mode := 'dom')),
+     s AS (SELECT filename FROM read_xml('test/xml/simple.xml', filename := true, inference_mode := 'sax'))
+SELECT (SELECT count(*) FROM (FROM d EXCEPT ALL FROM s)) + (SELECT count(*) FROM (FROM s EXCEPT ALL FROM d)), (SELECT count(*) FROM s);
+----
+0	2
+
+# ignore_errors skips a malformed file whole in both scans, and keeps the good one
+query II
+WITH d AS (FROM read_xml(['test/xml/simple.xml', 'test/xml/malformed_orders.xml'], ignore_errors := true, inference_mode := 'dom')),
+     s AS (FROM read_xml(['test/xml/simple.xml', 'test/xml/malformed_orders.xml'], ignore_errors := true, inference_mode := 'sax'))
+SELECT (SELECT count(*) FROM (FROM d EXCEPT ALL FROM s)) + (SELECT count(*) FROM (FROM s EXCEPT ALL FROM d)), (SELECT count(*) FROM s);
+----
+0	2
