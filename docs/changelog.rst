@@ -1,10 +1,12 @@
 Changelog
 =========
 
-Unreleased
-----------
+v2.17.0 (Current)
+-----------------
 
-webbed v2.17.0 needs DuckDB v2.0 or later (#292). Users on DuckDB v1.5 stay on webbed v2.16.x.
+webbed v2.17.0 needs DuckDB v2.0 or later (#292). DuckDB v1.x is no longer supported.
+
+Changes contributed by **@bendrucker** (#287, #293, #306).
 
 Output change in ``read_xml_objects`` and ``read_html_objects`` (#292). The two readers read
 files through DuckDB's multi-file reader, as ``read_json_objects`` does.
@@ -111,6 +113,13 @@ Fixes
 
 Error changes in the readers. No query results change.
 
+- A parse error names the line, the column and the element path where the XML fails, and for a
+  streamed read the record (#289). libxml2's report of the source line follows. Under
+  ``errors_as_json`` the same fields are JSON keys. The error used to say only ``SAX parsing
+  error`` or ``contains invalid XML``.
+- The size error tells how to raise the limit: ``File ... exceeds maximum size limit (N bytes);
+  raise it with the maximum_file_size parameter`` (#286). This also applies to
+  ``read_html_blocks``.
 - A streamed read's parse error is an Invalid Input error. It used to be an IO error.
 - A parse error's element path cuts each element name to 256 bytes and marks the cut with ``...``
   (#295). A streamed read accepts very long names, and one 5,000,000-byte name made a 5 MB
@@ -147,8 +156,8 @@ Performance in the readers. A query that returned rows returns the same rows.
   instance of every column again. On the same file, binding an inferred read took 10.0 s against
   15.0 s, and a one-column read 21.4 s against 26.6 s, median of 3 runs.
 
-v2.16.0 (Current)
------------------
+v2.16.0
+-------
 
 Output changes in ``read_html_blocks``, ``parse_html_blocks`` and ``html_to_duck_blocks``.
 
