@@ -2,7 +2,7 @@
 -- VENDORED COPY -- do not edit by hand without re-syncing from upstream.
 --
 -- Source: teaguesterling/duckdb_duck_block_utils, vendor/duck_block_conformance.sql
--- Vendored at upstream commit: c978e07 (last change to this file: 332353b)
+-- Vendored at upstream tag v4.3.0, commit 5c0ffad6b692628dde492ace132c9cffda8e12a6
 --
 -- This is an intentional COPY, not a load of the real thing. webbed builds its
 -- own DuckDB from a pinned submodule reporting a dev version string (e.g.
@@ -210,8 +210,10 @@ CREATE OR REPLACE MACRO duck_blocks_errors(blocks) AS TABLE (
     SELECT el.element_order, 'level',
            CASE WHEN el.level IS NULL
                 THEN 'level is NULL; every element carries an explicit depth, top level is 1'
-                ELSE 'level ' || el.level || ' is below 1; top level is 1' END
-      FROM e WHERE el.level IS NULL OR el.level < 1
+                ELSE 'level ' || el.level || ' is below 1; top level is 1, and level 0 is only the document '
+                     || 'root: a kind=' || chr(39) || 'block' || chr(39) || ' element_type=' || chr(39)
+                     || 'document' || chr(39) || ' element' END
+      FROM e WHERE el.level IS NULL OR (el.level < 1 AND NOT coalesce(el.level = 0 AND el.kind = 'block' AND el.element_type = 'document', false))
     UNION ALL
     SELECT el.element_order, 'level',
            'level jumps from ' || prev || ' to ' || lvl
