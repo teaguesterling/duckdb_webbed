@@ -1,8 +1,17 @@
 Changelog
 =========
 
-v2.17.0 (Current)
+v2.17.1 (Current)
 -----------------
+
+No output change in this release.
+
+- The ``duck_blocks`` vocabulary follows spec 1.6 (#312). The change is additive.
+- webbed builds against DuckDB main (#311, #313).
+- The conformance tests use ``duck_block_utils`` v4.3.0.
+
+v2.17.0
+-------
 
 webbed v2.17.0 needs DuckDB v2.0 or later (#292). DuckDB v1.x is no longer supported.
 
