@@ -97,7 +97,7 @@ block	list_item	[x]
 
 # A run that ends at a node which is not a block does not end at a block boundary: the word space stays.
 
-# A comment splits the run.
+# A comment does not split the run (#316): the word space stays inside it.
 query I
 SELECT duck_blocks_to_html(html_to_duck_blocks('<div>Hello <!-- -->world</div>'));
 ----
@@ -107,8 +107,9 @@ query III
 SELECT b.kind, b.element_type, '[' || b.content || ']'
 FROM (SELECT unnest(html_to_duck_blocks('<div>Hello <!-- -->world</div>')) b);
 ----
-block	plain	[Hello ]
-block	plain	[world]
+block	plain	NULL
+inline	text	[Hello ]
+inline	text	[world]
 
 statement ok
 COPY (SELECT '<div>Hello <!-- -->world</div>') TO '__TEST_DIR__/gh314_0.html' (FORMAT csv, HEADER false, QUOTE '', DELIMITER E'\t');
@@ -116,21 +117,23 @@ COPY (SELECT '<div>Hello <!-- -->world</div>') TO '__TEST_DIR__/gh314_0.html' (F
 query III
 SELECT kind, element_type, '[' || content || ']' FROM read_html_blocks('__TEST_DIR__/gh314_0.html') ORDER BY element_order;
 ----
-block	plain	[Hello ]
-block	plain	[world]
+block	plain	NULL
+inline	text	[Hello ]
+inline	text	[world]
 
 # A comment between text and an inline element.
 query I
 SELECT duck_blocks_to_html(html_to_duck_blocks('<div>a <!--c--> <b>b</b></div>'));
 ----
-a <strong>b</strong>
+a  <strong>b</strong>
 
 query III
 SELECT b.kind, b.element_type, '[' || b.content || ']'
 FROM (SELECT unnest(html_to_duck_blocks('<div>a <!--c--> <b>b</b></div>')) b);
 ----
-block	plain	[a ]
 block	plain	NULL
+inline	text	[a ]
+inline	text	[ ]
 inline	bold	[b]
 
 statement ok
@@ -139,8 +142,9 @@ COPY (SELECT '<div>a <!--c--> <b>b</b></div>') TO '__TEST_DIR__/gh314_1.html' (F
 query III
 SELECT kind, element_type, '[' || content || ']' FROM read_html_blocks('__TEST_DIR__/gh314_1.html') ORDER BY element_order;
 ----
-block	plain	[a ]
 block	plain	NULL
+inline	text	[a ]
+inline	text	[ ]
 inline	bold	[b]
 
 # A <span> with a class splits the run.
@@ -304,3 +308,9 @@ SELECT kind, element_type, '[' || content || ']' FROM read_html_blocks('__TEST_D
 block	plain	NULL
 inline	text	[foo]
 inline	text	[bar]
+
+# <picture> around an <img> is an image too: the spaces around it stay.
+query I
+SELECT duck_blocks_to_html(html_to_duck_blocks('<div>a <picture><source srcset="s"><img src="i"></picture> b</div>'));
+----
+a <img src="i"> b
