@@ -1004,6 +1004,10 @@ static bool IsImageOnly(xmlNodePtr node) {
 			if (c->type == XML_COMMENT_NODE || xmlIsBlankNode(c)) {
 				continue;
 			}
+			// <picture> holds <source> beside its <img>.
+			if (!c->children && c->name && xmlStrEqual(c->name, BAD_CAST "source")) {
+				continue;
+			}
 			if (only) {
 				return false;
 			}
@@ -1088,8 +1092,22 @@ static void WalkBlockNode(xmlNodePtr node, int32_t level, int32_t &order, DuckBl
 			// A comment, <script> or <style> emits nothing, so it does not end the run: a split there would break a
 			// word in two (React puts <!-- --> between text parts). The run still ends at its last inline node.
 			xmlNodePtr run_end = child->next;
+			// Without the skipped node, the spaces on its two sides would be one: drop the second.
 			bool skipped = false;
+			auto ends_in_space = [](xmlNodePtr n) {
+				auto len = n->type == XML_TEXT_NODE ? xmlStrlen(n->content) : 0;
+				return len > 0 && n->content[len - 1] == ' ';
+			};
+			bool space = ends_in_space(child);
 			for (xmlNodePtr next = child->next; next; next = next->next) {
+				if (skipped && space && next->type == XML_TEXT_NODE && next->content[0] == ' ') {
+					memmove(next->content, next->content + 1, xmlStrlen(next->content));
+				}
+				if (next->type == XML_ELEMENT_NODE && IsLooseInlineStart(next)) {
+					space = false;
+				} else if (next->type == XML_TEXT_NODE && next->content[0]) {
+					space = ends_in_space(next);
+				}
 				if (IsLooseInlineStart(next)) {
 					run_end = next->next;
 					skipped = false;
