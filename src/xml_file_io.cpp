@@ -78,7 +78,8 @@ void DOMCostCounter::Feed(const char *data, idx_t size) {
 					name[name_size++] = letter ? static_cast<char>(c | 0x20) : c;
 					name[name_size] = '\0';
 				}
-				after_space = false;
+				// '/' separates attributes as a space does, except inside an unquoted value
+				after_space = c == '/' && !unquoted;
 			}
 		} else if (last == '<' && letter) {
 			in_tag = true;
