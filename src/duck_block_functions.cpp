@@ -1016,7 +1016,7 @@ static bool IsImageOnly(xmlNodePtr node) {
 
 // True when the start (or, with `forward`, the end) of a loose inline run is a block boundary: past comments, blank
 // text and non-content elements, the next thing is a block, or the run reaches the edge of a block parent. The run
-// also stops at nodes that are not blocks (a comment, <span class>, <time>), where the word space is content.
+// also stops at nodes that are not blocks (<span class>, <time>), where the word space is content.
 static bool IsAtBlockBoundary(xmlNodePtr node, bool forward) {
 	auto is_block = [](const std::string &tag) {
 		return tag == "div" || tag == "body" || IsBlockLevelTag(tag);
@@ -1085,9 +1085,21 @@ static void WalkBlockNode(xmlNodePtr node, int32_t level, int32_t &order, DuckBl
 		// children at level + 1, exactly parallel to how `paragraph` and
 		// `blockquote` hold mixed inline content.
 		if (detect_loose_inline && IsLooseInlineStart(child)) {
-			xmlNodePtr run_end = child;
-			while (IsLooseInlineStart(run_end)) {
-				run_end = run_end->next;
+			// A comment, <script> or <style> emits nothing, so it does not end the run: a split there would break a
+			// word in two (React puts <!-- --> between text parts). The run still ends at its last inline node.
+			xmlNodePtr run_end = child->next;
+			bool skipped = false;
+			for (xmlNodePtr next = child->next; next; next = next->next) {
+				if (IsLooseInlineStart(next)) {
+					run_end = next->next;
+					skipped = false;
+				} else if (next->type == XML_COMMENT_NODE ||
+				           (next->type == XML_ELEMENT_NODE &&
+				            IsNonContentTag(reinterpret_cast<const char *>(next->name)))) {
+					skipped = true;
+				} else if (!skipped || !xmlIsBlankNode(next)) {
+					break;
+				}
 			}
 			// A browser renders no space at a block boundary. The edge text can be inside inline wrappers, so go
 			// down to it, but not into whitespace-preserving elements. The text is already collapsed, so each edge
