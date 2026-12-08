@@ -116,3 +116,36 @@ statement error
 SELECT count(*) FROM read_html_blocks('{TEST_DIR}/euro_comment.html');
 ----
 Out of Memory Error: Reading '
+
+# Attributes separated by '/' instead of a space. libxml2 reads each one, so the estimate must count each one. Each limit
+# is 1.05 times the measured peak (2026-12-08).
+
+# Peaks at about 69.5 MB
+statement ok
+SET memory_limit = '1GB';
+
+statement ok
+COPY (SELECT repeat('<p/a="1"/b="2"/c="3">', 60000)) TO '{TEST_DIR}/slash_values.html' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '\x01');
+
+statement ok
+SET memory_limit = '73MB';
+
+statement error
+SELECT count(*) FROM read_html_blocks('{TEST_DIR}/slash_values.html');
+----
+Out of Memory Error: Reading '
+
+# Peaks at about 86.2 MB
+statement ok
+SET memory_limit = '1GB';
+
+statement ok
+COPY (SELECT repeat('<a/href="x"/class="y"/title="z">t</a>', 60000)) TO '{TEST_DIR}/slash_links.html' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '\x01');
+
+statement ok
+SET memory_limit = '90.5MB';
+
+statement error
+SELECT count(*) FROM read_html_blocks('{TEST_DIR}/slash_links.html');
+----
+Out of Memory Error: Reading '
