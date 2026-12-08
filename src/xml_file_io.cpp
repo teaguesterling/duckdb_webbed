@@ -306,6 +306,7 @@ XMLDocPtr ParseHTMLFile(FileHandle &handle, const DOMReserve &reserve) {
 	FileHandleReader reader(handle);
 	reader.reserve = reserve;
 	std::string encoding = DetectHTMLHandleEncoding(handle, reader.prefix);
+	reader.cost.converted = encoding != "UTF-8";
 	XMLDocPtr doc;
 	try {
 		doc = XMLUtils::ParseHTMLDocument(FileHandleReaderRead, &reader, encoding);

@@ -15,13 +15,14 @@ namespace duckdb {
 static constexpr idx_t DOM_BYTES_PER_FILE_BYTE = 32;
 
 // What a DOM parsed from HTML peaks at: DOM_MIN_BYTES_PER_FILE_BYTE per byte and DOM_BYTES_PER_HIGH_BYTE more for a
-// byte over 0x7F, which decoding can lengthen; DOM_BYTES_PER_NODE per open tag or text run; DOM_BYTES_PER_ATTRIBUTE per
-// attribute; DOM_BYTES_PER_ATTRIBUTE_VALUE and DOM_BYTES_PER_VALUE_BYTE for its value; DOM_BYTES_PER_ID more for an id
-// or name, which libxml2 keeps in a table; and DOM_BYTES_PER_CROWDED_ATTRIBUTE more past DOM_UNCROWDED_ATTRIBUTES in
-// one tag. Fit to libxml2's peak on real HTML files over 200 KB and on generated markup, to stay at least 1.05 times
-// it (#267).
+// byte over 0x7F, and DOM_BYTES_PER_CONVERTED_BYTE more again when the input isn't UTF-8, since converting such a byte
+// can take three; DOM_BYTES_PER_NODE per open tag or text run; DOM_BYTES_PER_ATTRIBUTE per attribute;
+// DOM_BYTES_PER_ATTRIBUTE_VALUE and DOM_BYTES_PER_VALUE_BYTE for its value; DOM_BYTES_PER_ID more for an id or name,
+// which libxml2 keeps in a table; and DOM_BYTES_PER_CROWDED_ATTRIBUTE more past DOM_UNCROWDED_ATTRIBUTES in one tag.
+// Fit to libxml2's peak on real HTML files over 200 KB and on generated markup, to stay at least 1.05 times it (#267).
 static constexpr idx_t DOM_MIN_BYTES_PER_FILE_BYTE = 5;
 static constexpr idx_t DOM_BYTES_PER_HIGH_BYTE = 4;
+static constexpr idx_t DOM_BYTES_PER_CONVERTED_BYTE = 5;
 static constexpr idx_t DOM_BYTES_PER_NODE = 246;
 static constexpr idx_t DOM_BYTES_PER_ATTRIBUTE = 147;
 static constexpr idx_t DOM_BYTES_PER_ATTRIBUTE_VALUE = 145;
@@ -35,9 +36,12 @@ static constexpr idx_t DOM_UNCROWDED_ATTRIBUTES = 8;
 //! inside a tag, where a quoted value can hold '>', and its value is the '=' after it and the bytes that follow.
 class DOMCostCounter {
 public:
+	//! Set when the bytes fed aren't UTF-8, so libxml2 converts them.
+	bool converted = false;
 	void Feed(const char *data, idx_t size);
 	idx_t Estimate() const {
-		return DOM_MIN_BYTES_PER_FILE_BYTE * bytes + DOM_BYTES_PER_HIGH_BYTE * high_bytes + DOM_BYTES_PER_NODE * nodes +
+		auto per_high_byte = DOM_BYTES_PER_HIGH_BYTE + (converted ? DOM_BYTES_PER_CONVERTED_BYTE : 0);
+		return DOM_MIN_BYTES_PER_FILE_BYTE * bytes + per_high_byte * high_bytes + DOM_BYTES_PER_NODE * nodes +
 		       DOM_BYTES_PER_ATTRIBUTE * attributes + DOM_BYTES_PER_ATTRIBUTE_VALUE * values +
 		       DOM_BYTES_PER_VALUE_BYTE * value_bytes + DOM_BYTES_PER_ID * ids +
 		       DOM_BYTES_PER_CROWDED_ATTRIBUTE * crowded_attributes;
