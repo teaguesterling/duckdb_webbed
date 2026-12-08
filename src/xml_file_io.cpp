@@ -27,6 +27,9 @@ void DOMCostCounter::Feed(const char *data, idx_t size) {
 	for (idx_t i = 0; i < size; i++) {
 		char c = data[i];
 		bool letter = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+		if (static_cast<unsigned char>(c) >= 0x80) {
+			high_bytes++;
+		}
 		// Nodes ignore the tag state, so a quote left open in a script can't hide the elements after it.
 		if ((last == '<' && (letter || c == '!' || c == '?')) || (last == '>' && c != '<')) {
 			nodes++;
