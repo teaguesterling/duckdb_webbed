@@ -1,0 +1,85 @@
+# name: test/sql/read_html_blocks_dom_estimate.test
+# description: read_html_blocks' DOM estimate (#267) reads attribute-dense real markup that fits memory_limit, and stays above libxml2's peak on dense generated markup
+# group: [sql]
+
+require webbed
+
+statement ok
+SET threads = 1;
+
+# A rustdoc-style list of links, three attributes each: 2,066,670 bytes. libxml2 peaks at about 50 MB on it (measured
+# 2026-12-05). The estimate before #267 was 68.8 MB, so a 66 MB memory_limit (32 times the file) refused it.
+statement ok
+COPY (SELECT string_agg('<li><a class="fn" href="#m' || i || '" title="m' || i || '">method m' || i || '</a></li>', '' ORDER BY i) FROM range(30000) t(i)) TO '{TEST_DIR}/doc_links.html' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '\x01');
+
+# COPY ends the file with a line break
+query I
+SELECT size // 1000 FROM read_blob('{TEST_DIR}/doc_links.html');
+----
+2066
+
+statement ok
+SET memory_limit = '66MB';
+
+query II
+SELECT count(*) FILTER (WHERE element_type = 'list_item'), count(*) FILTER (WHERE kind = 'inline') FROM read_html_blocks('{TEST_DIR}/doc_links.html');
+----
+30000	30000
+
+# Dense generated markup is still refused at a memory_limit below libxml2's peak. An estimate under the peak lets a
+# parse use more memory than memory_limit allows.
+
+# 1 MB of '<br>' peaks at about 60 MB
+statement ok
+COPY (SELECT repeat('<br>', 250000)) TO '{TEST_DIR}/br_runs.html' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '\x01');
+
+statement ok
+SET memory_limit = '58MB';
+
+statement error
+SELECT count(*) FROM read_html_blocks('{TEST_DIR}/br_runs.html');
+----
+Out of Memory Error: Reading '
+
+# 1 MB of 'a<b>c</b>' peaks at about 75 MB
+statement ok
+COPY (SELECT repeat('a<b>c</b>', 110000)) TO '{TEST_DIR}/inline_runs.html' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '\x01');
+
+statement ok
+SET memory_limit = '72MB';
+
+statement error
+SELECT count(*) FROM read_html_blocks('{TEST_DIR}/inline_runs.html');
+----
+Out of Memory Error: Reading '
+
+# 150,000 elements with a unique id peak at about 118 MB: libxml2 also keeps each id in a table. The estimate before
+# #267 was 108 MB, under the peak.
+statement ok
+SET memory_limit = '1GB';
+
+statement ok
+COPY (SELECT string_agg('<p id=x' || i || '>', '' ORDER BY i) FROM range(150000) t(i)) TO '{TEST_DIR}/unique_ids.html' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '\x01');
+
+statement ok
+SET memory_limit = '115MB';
+
+statement error
+SELECT count(*) FROM read_html_blocks('{TEST_DIR}/unique_ids.html');
+----
+Out of Memory Error: Reading '
+
+# One element with 50,000 unquoted values peaks at about 19.8 MB. Lower weights alone put the estimate under it.
+statement ok
+SET memory_limit = '1GB';
+
+statement ok
+COPY (SELECT '<p ' || string_agg('b' || i || '=x', ' ' ORDER BY i) || '>z</p>' FROM range(50000) t(i)) TO '{TEST_DIR}/valued_attrs.html' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '\x01');
+
+statement ok
+SET memory_limit = '20MB';
+
+statement error
+SELECT count(*) FROM read_html_blocks('{TEST_DIR}/valued_attrs.html');
+----
+Out of Memory Error: Reading '
