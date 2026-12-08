@@ -573,22 +573,21 @@ static bool IsBlockLevelTag(const std::string &tag) {
 	       tag == "dl" || tag == "dt" || tag == "dd" || IsJsonLeafTag(tag) || !SectionRoleForTag(tag).empty();
 }
 
-// HasBlockChildren caches its answer per node in xmlNode::_private, which libxml2 leaves to applications. Each level
+// BlockChildren caches its answer per node in xmlNode::_private, which libxml2 leaves to applications. Each level
 // of a nested wrapper asks again, and each answer recurses through the whole subtree. Without the cache, a chain of
 // wrappers costs depth times width. HtmlToDuckBlocks parses the document it walks and frees it on return.
-static void *const HAS_BLOCK_CHILDREN_NO = reinterpret_cast<void *>(1);
-static void *const HAS_BLOCK_CHILDREN_YES = reinterpret_cast<void *>(2);
+// The values start at 1 because 0 means "not computed", and are ordered: the largest one found wins.
+static constexpr uintptr_t BLOCKS_NONE = 1;
+static constexpr uintptr_t BLOCKS_IMG_ONLY = 2;
+static constexpr uintptr_t BLOCKS_OTHER = 3;
 
-// True when `node` has at least one BLOCK-level element child, ignoring
-// non-content subtrees. Distinct from HasElementChildren, which cannot tell a
-// block child from an inline one -- a container holding only inlines must route
-// to ExtractInlineElements or its formatting is dropped entirely.
-static bool HasBlockChildren(xmlNodePtr node) {
+// Which BLOCK-level elements `node` has as children, ignoring non-content subtrees.
+static uintptr_t BlockChildren(xmlNodePtr node) {
 	if (node->_private) {
-		return node->_private == HAS_BLOCK_CHILDREN_YES;
+		return reinterpret_cast<uintptr_t>(node->_private);
 	}
-	bool found = false;
-	for (xmlNodePtr c = node->children; c && !found; c = c->next) {
+	uintptr_t found = BLOCKS_NONE;
+	for (xmlNodePtr c = node->children; c && found != BLOCKS_OTHER; c = c->next) {
 		if (c->type != XML_ELEMENT_NODE || !c->name) {
 			continue;
 		}
@@ -598,10 +597,19 @@ static bool HasBlockChildren(xmlNodePtr node) {
 		}
 		// A transparent wrapper is walked through, so a block inside it counts
 		// as a block child of this node.
-		found = IsBlockLevelTag(tag) || HasBlockChildren(c);
+		auto kind = tag == "img" ? BLOCKS_IMG_ONLY : IsBlockLevelTag(tag) ? BLOCKS_OTHER : BlockChildren(c);
+		found = kind > found ? kind : found;
 	}
-	node->_private = found ? HAS_BLOCK_CHILDREN_YES : HAS_BLOCK_CHILDREN_NO;
+	node->_private = reinterpret_cast<void *>(found);
 	return found;
+}
+
+// True when `node` has at least one BLOCK-level element child. Distinct from
+// HasElementChildren, which cannot tell a block child from an inline one -- a
+// container holding only inlines must route to ExtractInlineElements or its
+// formatting is dropped entirely.
+static bool HasBlockChildren(xmlNodePtr node) {
+	return BlockChildren(node) != BLOCKS_NONE;
 }
 
 // Attribute list for a single walked/extracted node. A vector, not a
@@ -992,6 +1000,60 @@ static bool IsLooseInlineStart(xmlNodePtr node) {
 	return !HasBlockChildren(node);
 }
 
+// True for an <img>, alone or as the only content of wrappers (<a><img></a>). IsBlockLevelTag lists img because the
+// walk emits a block for it, but a browser shows it inline, so it is not a boundary for the edge trim.
+static bool IsImageOnly(xmlNodePtr node) {
+	while (node && node->type == XML_ELEMENT_NODE) {
+		if (xmlStrEqual(node->name, BAD_CAST "img")) {
+			return true;
+		}
+		xmlNodePtr only = nullptr;
+		for (xmlNodePtr c = node->children; c; c = c->next) {
+			if (c->type == XML_COMMENT_NODE || xmlIsBlankNode(c)) {
+				continue;
+			}
+			// <picture> holds <source> beside its <img>.
+			if (!c->children && c->name && xmlStrEqual(c->name, BAD_CAST "source")) {
+				continue;
+			}
+			if (only) {
+				return false;
+			}
+			only = c;
+		}
+		node = only;
+	}
+	return false;
+}
+
+// True when the start (or, with `forward`, the end) of a loose inline run is a block boundary: past comments, blank
+// text and non-content elements, the next thing is a block, or the run reaches the edge of a block parent. The run
+// also stops at nodes that are not blocks (<span class>, <time>), where the word space is content.
+static bool IsAtBlockBoundary(xmlNodePtr node, bool forward) {
+	auto is_block = [](const std::string &tag) {
+		return tag == "div" || tag == "body" || IsBlockLevelTag(tag);
+	};
+	while (true) {
+		for (xmlNodePtr sib = forward ? node->next : node->prev; sib; sib = forward ? sib->next : sib->prev) {
+			if (sib->type == XML_COMMENT_NODE || xmlIsBlankNode(sib)) {
+				continue;
+			}
+			if (sib->type != XML_ELEMENT_NODE || !sib->name) {
+				return false;
+			}
+			std::string tag(reinterpret_cast<const char *>(sib->name));
+			if (!IsNonContentTag(tag)) {
+				// An image is inline to a browser, so a wrapper is a boundary only for some other block inside it.
+				return !IsImageOnly(sib) && (is_block(tag) || BlockChildren(sib) == BLOCKS_OTHER);
+			}
+		}
+		node = node->parent;
+		if (!node || node->type != XML_ELEMENT_NODE || is_block(reinterpret_cast<const char *>(node->name))) {
+			return true;
+		}
+	}
+}
+
 // Emit a container block, then recurse into its children one level deeper.
 static void EmitContainerAndRecurse(xmlNodePtr node, const std::string &block_type, int32_t level, int32_t &order,
                                     DuckBlockSink &blocks, OrderedAttrs &attrs, const CaptureSpec &spec);
@@ -1036,9 +1098,56 @@ static void WalkBlockNode(xmlNodePtr node, int32_t level, int32_t &order, DuckBl
 		// children at level + 1, exactly parallel to how `paragraph` and
 		// `blockquote` hold mixed inline content.
 		if (detect_loose_inline && IsLooseInlineStart(child)) {
-			xmlNodePtr run_end = child;
-			while (IsLooseInlineStart(run_end)) {
-				run_end = run_end->next;
+			// A comment, <script> or <style> emits nothing, so it does not end the run: a split there would break a
+			// word in two (React puts <!-- --> between text parts). The run still ends at its last inline node.
+			xmlNodePtr run_end = child->next;
+			// Without the skipped node, the spaces on its two sides would be one: drop the second.
+			bool skipped = false;
+			auto ends_in_space = [](xmlNodePtr n) {
+				auto len = n->type == XML_TEXT_NODE ? xmlStrlen(n->content) : 0;
+				return len > 0 && n->content[len - 1] == ' ';
+			};
+			bool space = ends_in_space(child);
+			for (xmlNodePtr next = child->next; next; next = next->next) {
+				if (skipped && space && next->type == XML_TEXT_NODE && next->content[0] == ' ') {
+					memmove(next->content, next->content + 1, xmlStrlen(next->content));
+				}
+				if (next->type == XML_ELEMENT_NODE && IsLooseInlineStart(next)) {
+					space = false;
+				} else if (next->type == XML_TEXT_NODE && next->content[0]) {
+					space = ends_in_space(next);
+				}
+				if (IsLooseInlineStart(next)) {
+					run_end = next->next;
+					skipped = false;
+				} else if (next->type == XML_COMMENT_NODE ||
+				           (next->type == XML_ELEMENT_NODE &&
+				            IsNonContentTag(reinterpret_cast<const char *>(next->name)))) {
+					skipped = true;
+				} else if (!skipped || !xmlIsBlankNode(next)) {
+					break;
+				}
+			}
+			// A browser renders no space at a block boundary. The edge text can be inside inline wrappers, so go
+			// down to it, but not into whitespace-preserving elements. The text is already collapsed, so each edge
+			// holds at most one ' '.
+			xmlNodePtr first = child;
+			while (first->children && !XMLUtils::IsWhitespacePreservingElement(first->name)) {
+				first = first->children;
+			}
+			xmlNodePtr run_last = run_end ? run_end->prev : node->last;
+			xmlNodePtr last = run_last;
+			while (last->last && !XMLUtils::IsWhitespacePreservingElement(last->name)) {
+				last = last->last;
+			}
+			if (first->type == XML_TEXT_NODE && first->content[0] == ' ' && IsAtBlockBoundary(child, false)) {
+				memmove(first->content, first->content + 1, strlen(reinterpret_cast<char *>(first->content)));
+			}
+			if (last->type == XML_TEXT_NODE && IsAtBlockBoundary(run_last, true)) {
+				auto len = strlen(reinterpret_cast<char *>(last->content));
+				if (len > 0 && last->content[len - 1] == ' ') {
+					last->content[len - 1] = '\0';
+				}
 			}
 			bool single_text_node = child->type == XML_TEXT_NODE && child->next == run_end;
 			if (single_text_node) {
@@ -1745,6 +1854,7 @@ void WebbedDuckBlockFunctions::DuckBlocksToHtmlFunction(DataChunk &args, Express
 		std::set<size_t> consumed_indices; // Track consumed inline children
 		vector<OpenContainer> open_containers;
 		std::set<std::string> note_ids = InlineNoteIds(blocks_list);
+		std::streamoff plain_end = -1; // Output length after the last plain block
 
 		// Use index-based iteration for consuming look-ahead
 		for (size_t block_idx = 0; block_idx < blocks_list.size(); block_idx++) {
@@ -2144,6 +2254,15 @@ void WebbedDuckBlockFunctions::DuckBlocksToHtmlFunction(DataChunk &args, Express
 				// had. Deliberately NOT <p>: a paragraph wrapper would assert
 				// paragraph semantics plain exists specifically to deny, and would
 				// break the round trip (see duck_block_html_structure.test).
+				//
+				// With no tag between two sibling plain runs their words would join, so a newline goes between them.
+				// HTML shows it as one space and it adds no element. A run that already ends in whitespace needs none.
+				if (plain_end > 0 && plain_end == static_cast<std::streamoff>(html.tellp())) {
+					html.seekg(plain_end - 1);
+					if (!StringUtil::CharacterIsSpace(static_cast<char>(html.peek()))) {
+						html << '\n';
+					}
+				}
 				if (!content.empty()) {
 					if (encoding == DuckBlockTypes::ENCODING_HTML) {
 						html << content;
@@ -2152,6 +2271,7 @@ void WebbedDuckBlockFunctions::DuckBlocksToHtmlFunction(DataChunk &args, Express
 					}
 				}
 				ConsumeInlineChildren(blocks_list, block_idx, consumed_indices, html, cur_level);
+				plain_end = static_cast<std::streamoff>(html.tellp());
 			} else {
 				// Terminal fallback. Deliberately ugly: a fallback that renders
 				// cleanly is a fallback nobody fixes. Text is preserved and the

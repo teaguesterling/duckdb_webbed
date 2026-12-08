@@ -1,0 +1,367 @@
+# name: test/sql/github_issue_314_plain_edge_space.test
+# description: A loose inline run emitted as a `plain` block has no space at its edges
+# group: [sql]
+
+require webbed
+
+# A browser renders no space where text meets a block boundary, and Pandoc drops it.
+
+# The issue's input: text before a nested list.
+query III
+SELECT b.element_type, b.level, '[' || b.content || ']'
+FROM (SELECT unnest(html_to_duck_blocks(E'<ul>\n<li>outer\n<ul>\n<li>inner</li>\n</ul></li>\n</ul>')) b);
+----
+list	1	NULL
+list_item	2	NULL
+plain	3	[outer]
+list	3	NULL
+list_item	4	[inner]
+
+# Text after a nested list.
+query III
+SELECT b.element_type, b.level, '[' || b.content || ']'
+FROM (SELECT unnest(html_to_duck_blocks(E'<ul>\n<li><ul>\n<li>inner</li>\n</ul>\ntail\n</li>\n</ul>')) b);
+----
+list	1	NULL
+list_item	2	NULL
+list	3	NULL
+list_item	4	[inner]
+plain	3	[tail]
+
+# A mixed run: the outer edges are trimmed, the spaces between inlines stay.
+query III
+SELECT b.kind, b.element_type, '[' || b.content || ']'
+FROM (SELECT unnest(html_to_duck_blocks(E'<div>\na <b>b</b> c\n<ul><li>x</li></ul></div>')) b);
+----
+block	plain	NULL
+inline	text	[a ]
+inline	bold	[b]
+inline	text	[ c]
+block	list	NULL
+block	list_item	[x]
+
+# Text before an inline child, with no block sibling, keeps its space.
+query III
+SELECT b.kind, b.element_type, '[' || b.content || ']'
+FROM (SELECT unnest(html_to_duck_blocks('<ul><li>a <b>b</b></li></ul>')) b);
+----
+block	list	NULL
+block	list_item	NULL
+inline	text	[a ]
+inline	bold	[b]
+
+# <p> text before a block child. The parser closes the <p>, so this is a paragraph and not a `plain` run:
+# it is outside this fix, and this pins that the fix leaves it alone.
+query III
+SELECT b.kind, b.element_type, '[' || b.content || ']'
+FROM (SELECT unnest(html_to_duck_blocks(E'<p>para\n<ul><li>x</li></ul>')) b);
+----
+block	paragraph	[para ]
+block	list	NULL
+block	list_item	[x]
+
+# An inline wrapper at the trailing edge of a run.
+query III
+SELECT b.kind, b.element_type, '[' || b.content || ']'
+FROM (SELECT unnest(html_to_duck_blocks(E'<ul><li><span>outer\n</span><ul><li>inner</li></ul></li></ul>')) b);
+----
+block	list	NULL
+block	list_item	NULL
+block	plain	NULL
+inline	span	[outer]
+block	list	NULL
+block	list_item	[inner]
+
+# An inline wrapper at the leading edge of a run.
+query III
+SELECT b.kind, b.element_type, '[' || b.content || ']'
+FROM (SELECT unnest(html_to_duck_blocks(E'<ul><li><ul><li>inner</li></ul><b>\nafter</b></li></ul>')) b);
+----
+block	list	NULL
+block	list_item	NULL
+block	list	NULL
+block	list_item	[inner]
+block	plain	NULL
+inline	bold	[after]
+
+# Nested wrappers: the edge text is two levels down.
+query III
+SELECT b.kind, b.element_type, '[' || b.content || ']'
+FROM (SELECT unnest(html_to_duck_blocks(E'<div><i><b>\ndeep\n</b></i><ul><li>x</li></ul></div>')) b);
+----
+block	plain	NULL
+inline	italic	NULL
+inline	bold	[deep]
+block	list	NULL
+block	list_item	[x]
+
+# A run that ends at a node which is not a block does not end at a block boundary: the word space stays.
+
+# A comment does not split the run (#316): the word space stays inside it.
+query I
+SELECT duck_blocks_to_html(html_to_duck_blocks('<div>Hello <!-- -->world</div>'));
+----
+Hello world
+
+query III
+SELECT b.kind, b.element_type, '[' || b.content || ']'
+FROM (SELECT unnest(html_to_duck_blocks('<div>Hello <!-- -->world</div>')) b);
+----
+block	plain	NULL
+inline	text	[Hello ]
+inline	text	[world]
+
+statement ok
+COPY (SELECT '<div>Hello <!-- -->world</div>') TO '__TEST_DIR__/gh314_0.html' (FORMAT csv, HEADER false, QUOTE '', DELIMITER E'\t');
+
+query III
+SELECT kind, element_type, '[' || content || ']' FROM read_html_blocks('__TEST_DIR__/gh314_0.html') ORDER BY element_order;
+----
+block	plain	NULL
+inline	text	[Hello ]
+inline	text	[world]
+
+# A comment between text and an inline element.
+query I
+SELECT duck_blocks_to_html(html_to_duck_blocks('<div>a <!--c--> <b>b</b></div>'));
+----
+a <strong>b</strong>
+
+query III
+SELECT b.kind, b.element_type, '[' || b.content || ']'
+FROM (SELECT unnest(html_to_duck_blocks('<div>a <!--c--> <b>b</b></div>')) b);
+----
+block	plain	NULL
+inline	text	[a ]
+inline	bold	[b]
+
+statement ok
+COPY (SELECT '<div>a <!--c--> <b>b</b></div>') TO '__TEST_DIR__/gh314_1.html' (FORMAT csv, HEADER false, QUOTE '', DELIMITER E'\t');
+
+query III
+SELECT kind, element_type, '[' || content || ']' FROM read_html_blocks('__TEST_DIR__/gh314_1.html') ORDER BY element_order;
+----
+block	plain	NULL
+inline	text	[a ]
+inline	bold	[b]
+
+# A <span> with a class splits the run.
+query I
+SELECT duck_blocks_to_html(html_to_duck_blocks('<div>Hello <span class="x">big</span> world</div>'));
+----
+Hello <div>big</div> world
+
+query III
+SELECT b.kind, b.element_type, '[' || b.content || ']'
+FROM (SELECT unnest(html_to_duck_blocks('<div>Hello <span class="x">big</span> world</div>')) b);
+----
+block	plain	[Hello ]
+block	div	[big]
+block	plain	[ world]
+
+statement ok
+COPY (SELECT '<div>Hello <span class="x">big</span> world</div>') TO '__TEST_DIR__/gh314_2.html' (FORMAT csv, HEADER false, QUOTE '', DELIMITER E'\t');
+
+query III
+SELECT kind, element_type, '[' || content || ']' FROM read_html_blocks('__TEST_DIR__/gh314_2.html') ORDER BY element_order;
+----
+block	plain	[Hello ]
+block	div	[big]
+block	plain	[ world]
+
+# An unmapped element splits the run. The loss of its text is older than #314..
+query I
+SELECT duck_blocks_to_html(html_to_duck_blocks('<div>Posted <time>today</time> by <b>me</b></div>'));
+----
+Posted  by <strong>me</strong>
+
+query III
+SELECT b.kind, b.element_type, '[' || b.content || ']'
+FROM (SELECT unnest(html_to_duck_blocks('<div>Posted <time>today</time> by <b>me</b></div>')) b);
+----
+block	plain	[Posted ]
+block	plain	NULL
+inline	text	[ by ]
+inline	bold	[me]
+
+statement ok
+COPY (SELECT '<div>Posted <time>today</time> by <b>me</b></div>') TO '__TEST_DIR__/gh314_3.html' (FORMAT csv, HEADER false, QUOTE '', DELIMITER E'\t');
+
+query III
+SELECT kind, element_type, '[' || content || ']' FROM read_html_blocks('__TEST_DIR__/gh314_3.html') ORDER BY element_order;
+----
+block	plain	[Posted ]
+block	plain	NULL
+inline	text	[ by ]
+inline	bold	[me]
+
+# An <img> is inline: the spaces around it stay. Alone or inside a wrapper.
+
+query I
+SELECT duck_blocks_to_html(html_to_duck_blocks('<div>Press <img src="i"> to continue</div>'));
+----
+Press <img src="i"> to continue
+
+query I
+SELECT duck_blocks_to_html(html_to_duck_blocks('<ul><li>see <img src="i"> here</li></ul>'));
+----
+<ul><li>see <img src="i"> here</li></ul>
+
+query I
+SELECT duck_blocks_to_html(html_to_duck_blocks('<div>Press <a href="u"><img src="i"></a> to continue</div>'));
+----
+Press <img src="i"> to continue
+
+statement ok
+COPY (SELECT '<div>Press <img src="i" alt="x"> to continue</div>') TO '__TEST_DIR__/gh316_1.html' (FORMAT csv, HEADER false, QUOTE '', DELIMITER E'\t');
+
+query III
+SELECT kind, element_type, '[' || content || ']' FROM read_html_blocks('__TEST_DIR__/gh316_1.html') ORDER BY element_order;
+----
+block	plain	[Press ]
+block	image	[x]
+block	plain	[ to continue]
+
+statement ok
+COPY (SELECT '<ul><li>see <img src="i" alt="x"> here</li></ul>') TO '__TEST_DIR__/gh316_2.html' (FORMAT csv, HEADER false, QUOTE '', DELIMITER E'\t');
+
+query III
+SELECT kind, element_type, '[' || content || ']' FROM read_html_blocks('__TEST_DIR__/gh316_2.html') ORDER BY element_order;
+----
+block	list	NULL
+block	list_item	NULL
+block	plain	[see ]
+block	image	[x]
+block	plain	[ here]
+
+statement ok
+COPY (SELECT '<div>Press <a href="u"><img src="i" alt="x"></a> to continue</div>') TO '__TEST_DIR__/gh316_3.html' (FORMAT csv, HEADER false, QUOTE '', DELIMITER E'\t');
+
+query III
+SELECT kind, element_type, '[' || content || ']' FROM read_html_blocks('__TEST_DIR__/gh316_3.html') ORDER BY element_order;
+----
+block	plain	[Press ]
+block	image	[x]
+block	plain	[ to continue]
+
+# A comment, <script> or <style> does not split a loose inline run, and emits nothing.
+
+query I
+SELECT duck_blocks_to_html(html_to_duck_blocks('<div>$<!-- -->5 for 2 item<!-- -->s</div>'));
+----
+$5 for 2 items
+
+statement ok
+COPY (SELECT '<div>$<!-- -->5 for 2 item<!-- -->s</div>') TO '__TEST_DIR__/gh316_4.html' (FORMAT csv, HEADER false, QUOTE '', DELIMITER E'\t');
+
+query III
+SELECT kind, element_type, '[' || content || ']' FROM read_html_blocks('__TEST_DIR__/gh316_4.html') ORDER BY element_order;
+----
+block	plain	NULL
+inline	text	[$]
+inline	text	[5 for 2 item]
+inline	text	[s]
+
+query I
+SELECT duck_blocks_to_html(html_to_duck_blocks('<div>foo<!-- c -->bar</div>'));
+----
+foobar
+
+statement ok
+COPY (SELECT '<div>foo<!-- c -->bar</div>') TO '__TEST_DIR__/gh316_5.html' (FORMAT csv, HEADER false, QUOTE '', DELIMITER E'\t');
+
+query III
+SELECT kind, element_type, '[' || content || ']' FROM read_html_blocks('__TEST_DIR__/gh316_5.html') ORDER BY element_order;
+----
+block	plain	NULL
+inline	text	[foo]
+inline	text	[bar]
+
+query I
+SELECT duck_blocks_to_html(html_to_duck_blocks('<div>foo<script>x()</script>bar</div>'));
+----
+foobar
+
+statement ok
+COPY (SELECT '<div>foo<script>x()</script>bar</div>') TO '__TEST_DIR__/gh316_6.html' (FORMAT csv, HEADER false, QUOTE '', DELIMITER E'\t');
+
+query III
+SELECT kind, element_type, '[' || content || ']' FROM read_html_blocks('__TEST_DIR__/gh316_6.html') ORDER BY element_order;
+----
+block	plain	NULL
+inline	text	[foo]
+inline	text	[bar]
+
+query I
+SELECT duck_blocks_to_html(html_to_duck_blocks('<div>foo<style>p{}</style>bar</div>'));
+----
+foobar
+
+statement ok
+COPY (SELECT '<div>foo<style>p{}</style>bar</div>') TO '__TEST_DIR__/gh316_7.html' (FORMAT csv, HEADER false, QUOTE '', DELIMITER E'\t');
+
+query III
+SELECT kind, element_type, '[' || content || ']' FROM read_html_blocks('__TEST_DIR__/gh316_7.html') ORDER BY element_order;
+----
+block	plain	NULL
+inline	text	[foo]
+inline	text	[bar]
+
+# <picture> around an <img> is an image too: the spaces around it stay.
+query I
+SELECT duck_blocks_to_html(html_to_duck_blocks('<div>a <picture><source srcset="s"><img src="i"></picture> b</div>'));
+----
+a <img src="i"> b
+
+# Two spaces around a comment or <script> collapse to one.
+query I
+SELECT duck_blocks_to_html(html_to_duck_blocks('<div>a <!-- c --> b</div>'));
+----
+a b
+
+query I
+SELECT duck_blocks_to_html(html_to_duck_blocks('<div>a <script>x</script> <!-- c --> b</div>'));
+----
+a b
+
+# A wrapper that holds an image and anything else that is not a block keeps the spaces too (#316).
+
+query I
+SELECT duck_blocks_to_html(html_to_duck_blocks('<div>see <a href="u"><img src="i"> label</a> now</div>'));
+----
+see <img src="i"> now
+
+query I
+SELECT duck_blocks_to_html(html_to_duck_blocks('<div>see <a href="u">docs <img src="i"></a> now</div>'));
+----
+see <img src="i"> now
+
+query I
+SELECT duck_blocks_to_html(html_to_duck_blocks('<div>see <a href="u"><img src="i"><img src="j"></a> now</div>'));
+----
+see <img src="i"><img src="j"> now
+
+query I
+SELECT duck_blocks_to_html(html_to_duck_blocks('<div>see <a href="u"><img src="i"><br></a> now</div>'));
+----
+see <img src="i"> now
+
+query I
+SELECT duck_blocks_to_html(html_to_duck_blocks('<div>see <a href="u"><svg/><img src="i"></a> now</div>'));
+----
+see <img src="i"> now
+
+query I
+SELECT duck_blocks_to_html(html_to_duck_blocks('<div>see <b><img src="i"> b</b> now</div>'));
+----
+see <img src="i"> now
+
+query I
+SELECT duck_blocks_to_html(html_to_duck_blocks('<ul><li>see <a href="u"><img src="i"> label</a> now</li></ul>'));
+----
+<ul><li>see <img src="i"> now</li></ul>
+
+query I
+SELECT duck_blocks_to_html(html_to_duck_blocks('<div>see <a href="u"><picture><img src="i"></picture> t</a> now</div>'));
+----
+see <img src="i"> now
