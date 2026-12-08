@@ -1040,6 +1040,19 @@ static void WalkBlockNode(xmlNodePtr node, int32_t level, int32_t &order, DuckBl
 			while (IsLooseInlineStart(run_end)) {
 				run_end = run_end->next;
 			}
+			// A `plain` block's edges are block boundaries, where a browser renders no space. The text is
+			// already collapsed, so each edge holds at most one ' '. Neither edge node can become empty: a
+			// run starts only at real text or an element, and ends before whitespace-only text.
+			xmlNodePtr last = run_end ? run_end->prev : node->last;
+			if (child->type == XML_TEXT_NODE && child->content[0] == ' ') {
+				memmove(child->content, child->content + 1, strlen(reinterpret_cast<char *>(child->content)));
+			}
+			if (last->type == XML_TEXT_NODE) {
+				auto len = strlen(reinterpret_cast<char *>(last->content));
+				if (len > 0 && last->content[len - 1] == ' ') {
+					last->content[len - 1] = '\0';
+				}
+			}
 			bool single_text_node = child->type == XML_TEXT_NODE && child->next == run_end;
 			if (single_text_node) {
 				blocks.Append(DuckBlockTypes::CreateBlock(DuckBlockTypes::TYPE_PLAIN, GetNodeTextContent(child),
