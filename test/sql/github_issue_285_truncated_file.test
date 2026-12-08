@@ -1,0 +1,21 @@
+# name: test/sql/github_issue_285_truncated_file.test
+# description: Issue 285 - a file that ends inside a start tag (the reported error) is a parse error at the cut, not a size error. A larger maximum_file_size does not change it. The reported message matches the first 10485760 bytes of CIQUAL compo.xml.
+# group: [sql]
+
+require webbed
+
+statement error
+SELECT * FROM read_xml('test/xml/github_issue_285_truncated.xml');
+----
+at line 9, column 19, at /TABLE/COMPO/code_confia
+
+statement error
+SELECT * FROM read_xml('test/xml/github_issue_285_truncated.xml', maximum_file_size := 80000000);
+----
+at line 9, column 19, at /TABLE/COMPO/code_confia
+
+# Over the limit the file streams, and the error also names the record
+statement error
+SELECT * FROM read_xml('test/xml/github_issue_285_truncated.xml', maximum_file_size := 100);
+----
+in record 2 (<COMPO>)
