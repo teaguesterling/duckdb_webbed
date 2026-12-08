@@ -94,3 +94,101 @@ inline	italic	NULL
 inline	bold	[deep]
 block	list	NULL
 block	list_item	[x]
+
+# A run that ends at a node which is not a block does not end at a block boundary: the word space stays.
+
+# A comment splits the run.
+query I
+SELECT duck_blocks_to_html(html_to_duck_blocks('<div>Hello <!-- -->world</div>'));
+----
+Hello world
+
+query III
+SELECT b.kind, b.element_type, '[' || b.content || ']'
+FROM (SELECT unnest(html_to_duck_blocks('<div>Hello <!-- -->world</div>')) b);
+----
+block	plain	[Hello ]
+block	plain	[world]
+
+statement ok
+COPY (SELECT '<div>Hello <!-- -->world</div>') TO '__TEST_DIR__/gh314_0.html' (FORMAT csv, HEADER false, QUOTE '', DELIMITER E'\t');
+
+query III
+SELECT kind, element_type, '[' || content || ']' FROM read_html_blocks('__TEST_DIR__/gh314_0.html') ORDER BY element_order;
+----
+block	plain	[Hello ]
+block	plain	[world]
+
+# A comment between text and an inline element.
+query I
+SELECT duck_blocks_to_html(html_to_duck_blocks('<div>a <!--c--> <b>b</b></div>'));
+----
+a <strong>b</strong>
+
+query III
+SELECT b.kind, b.element_type, '[' || b.content || ']'
+FROM (SELECT unnest(html_to_duck_blocks('<div>a <!--c--> <b>b</b></div>')) b);
+----
+block	plain	[a ]
+block	plain	NULL
+inline	bold	[b]
+
+statement ok
+COPY (SELECT '<div>a <!--c--> <b>b</b></div>') TO '__TEST_DIR__/gh314_1.html' (FORMAT csv, HEADER false, QUOTE '', DELIMITER E'\t');
+
+query III
+SELECT kind, element_type, '[' || content || ']' FROM read_html_blocks('__TEST_DIR__/gh314_1.html') ORDER BY element_order;
+----
+block	plain	[a ]
+block	plain	NULL
+inline	bold	[b]
+
+# A <span> with a class splits the run.
+query I
+SELECT duck_blocks_to_html(html_to_duck_blocks('<div>Hello <span class="x">big</span> world</div>'));
+----
+Hello <div>big</div> world
+
+query III
+SELECT b.kind, b.element_type, '[' || b.content || ']'
+FROM (SELECT unnest(html_to_duck_blocks('<div>Hello <span class="x">big</span> world</div>')) b);
+----
+block	plain	[Hello ]
+block	div	[big]
+block	plain	[ world]
+
+statement ok
+COPY (SELECT '<div>Hello <span class="x">big</span> world</div>') TO '__TEST_DIR__/gh314_2.html' (FORMAT csv, HEADER false, QUOTE '', DELIMITER E'\t');
+
+query III
+SELECT kind, element_type, '[' || content || ']' FROM read_html_blocks('__TEST_DIR__/gh314_2.html') ORDER BY element_order;
+----
+block	plain	[Hello ]
+block	div	[big]
+block	plain	[ world]
+
+# An unmapped element splits the run. The loss of its text is older than #314..
+query I
+SELECT duck_blocks_to_html(html_to_duck_blocks('<div>Posted <time>today</time> by <b>me</b></div>'));
+----
+Posted  by <strong>me</strong>
+
+query III
+SELECT b.kind, b.element_type, '[' || b.content || ']'
+FROM (SELECT unnest(html_to_duck_blocks('<div>Posted <time>today</time> by <b>me</b></div>')) b);
+----
+block	plain	[Posted ]
+block	plain	NULL
+inline	text	[ by ]
+inline	bold	[me]
+
+statement ok
+COPY (SELECT '<div>Posted <time>today</time> by <b>me</b></div>') TO '__TEST_DIR__/gh314_3.html' (FORMAT csv, HEADER false, QUOTE '', DELIMITER E'\t');
+
+query III
+SELECT kind, element_type, '[' || content || ']' FROM read_html_blocks('__TEST_DIR__/gh314_3.html') ORDER BY element_order;
+----
+block	plain	[Posted ]
+block	plain	NULL
+inline	text	[ by ]
+inline	bold	[me]
