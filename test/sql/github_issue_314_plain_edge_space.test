@@ -1,0 +1,61 @@
+# name: test/sql/github_issue_314_plain_edge_space.test
+# description: A loose inline run emitted as a `plain` block has no space at its edges
+# group: [sql]
+
+require webbed
+
+# A browser renders no space where text meets a block boundary, and Pandoc drops it.
+
+# The issue's input: text before a nested list.
+query III
+SELECT b.element_type, b.level, '[' || b.content || ']'
+FROM (SELECT unnest(html_to_duck_blocks(E'<ul>\n<li>outer\n<ul>\n<li>inner</li>\n</ul></li>\n</ul>')) b);
+----
+list	1	NULL
+list_item	2	NULL
+plain	3	[outer]
+list	3	NULL
+list_item	4	[inner]
+
+# Text after a nested list.
+query III
+SELECT b.element_type, b.level, '[' || b.content || ']'
+FROM (SELECT unnest(html_to_duck_blocks(E'<ul>\n<li><ul>\n<li>inner</li>\n</ul>\ntail\n</li>\n</ul>')) b);
+----
+list	1	NULL
+list_item	2	NULL
+list	3	NULL
+list_item	4	[inner]
+plain	3	[tail]
+
+# A mixed run: the outer edges are trimmed, the spaces between inlines stay.
+query III
+SELECT b.kind, b.element_type, '[' || b.content || ']'
+FROM (SELECT unnest(html_to_duck_blocks(E'<div>\na <b>b</b> c\n<ul><li>x</li></ul></div>')) b);
+----
+block	plain	NULL
+inline	text	[a ]
+inline	bold	[b]
+inline	text	[ c]
+block	list	NULL
+block	list_item	[x]
+
+# Text before an inline child, with no block sibling, keeps its space.
+query III
+SELECT b.kind, b.element_type, '[' || b.content || ']'
+FROM (SELECT unnest(html_to_duck_blocks('<ul><li>a <b>b</b></li></ul>')) b);
+----
+block	list	NULL
+block	list_item	NULL
+inline	text	[a ]
+inline	bold	[b]
+
+# <p> text before a block child. The parser closes the <p>, so this is a paragraph and not a `plain` run:
+# it is outside this fix, and this pins that the fix leaves it alone.
+query III
+SELECT b.kind, b.element_type, '[' || b.content || ']'
+FROM (SELECT unnest(html_to_duck_blocks(E'<p>para\n<ul><li>x</li></ul>')) b);
+----
+block	paragraph	[para ]
+block	list	NULL
+block	list_item	[x]
