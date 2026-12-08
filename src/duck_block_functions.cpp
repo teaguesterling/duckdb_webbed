@@ -1040,12 +1040,19 @@ static void WalkBlockNode(xmlNodePtr node, int32_t level, int32_t &order, DuckBl
 			while (IsLooseInlineStart(run_end)) {
 				run_end = run_end->next;
 			}
-			// A `plain` block's edges are block boundaries, where a browser renders no space. The text is
-			// already collapsed, so each edge holds at most one ' '. Neither edge node can become empty: a
-			// run starts only at real text or an element, and ends before whitespace-only text.
+			// A `plain` block's edges are block boundaries, where a browser renders no space. The edge text
+			// can be inside inline wrappers, so go down to it, but not into whitespace-preserving elements.
+			// The text is already collapsed, so each edge holds at most one ' '.
+			xmlNodePtr first = child;
+			while (first->children && !XMLUtils::IsWhitespacePreservingElement(first->name)) {
+				first = first->children;
+			}
 			xmlNodePtr last = run_end ? run_end->prev : node->last;
-			if (child->type == XML_TEXT_NODE && child->content[0] == ' ') {
-				memmove(child->content, child->content + 1, strlen(reinterpret_cast<char *>(child->content)));
+			while (last->last && !XMLUtils::IsWhitespacePreservingElement(last->name)) {
+				last = last->last;
+			}
+			if (first->type == XML_TEXT_NODE && first->content[0] == ' ') {
+				memmove(first->content, first->content + 1, strlen(reinterpret_cast<char *>(first->content)));
 			}
 			if (last->type == XML_TEXT_NODE) {
 				auto len = strlen(reinterpret_cast<char *>(last->content));
