@@ -83,3 +83,36 @@ statement error
 SELECT count(*) FROM read_html_blocks('{TEST_DIR}/valued_attrs.html');
 ----
 Out of Memory Error: Reading '
+
+# windows-1252 text whose bytes are three bytes each in the DOM's UTF-8: 3,000,000 euro signs (0x80). The estimate
+# must be at least 1.05 times libxml2's peak, so each limit below is 1.05 times the measured peak (2026-12-08).
+
+# As text, the file peaks at about 36.6 MB
+statement ok
+SET memory_limit = '1GB';
+
+statement ok
+COPY (SELECT encode('<meta charset=windows-1252><p>') || unhex(repeat('80', 3000000))) TO '{TEST_DIR}/euro_text.html' (FORMAT blob);
+
+statement ok
+SET memory_limit = '38.4MB';
+
+statement error
+SELECT count(*) FROM read_html_blocks('{TEST_DIR}/euro_text.html');
+----
+Out of Memory Error: Reading '
+
+# As a comment, it peaks at about 35.7 MB
+statement ok
+SET memory_limit = '1GB';
+
+statement ok
+COPY (SELECT encode('<meta charset=windows-1252><!--') || unhex(repeat('80', 3000000)) || encode('-->')) TO '{TEST_DIR}/euro_comment.html' (FORMAT blob);
+
+statement ok
+SET memory_limit = '37.4MB';
+
+statement error
+SELECT count(*) FROM read_html_blocks('{TEST_DIR}/euro_comment.html');
+----
+Out of Memory Error: Reading '
