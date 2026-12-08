@@ -36,24 +36,44 @@ void DOMCostCounter::Feed(const char *data, idx_t size) {
 				if (c == quote) {
 					quote = '\0';
 					after_space = true;
+				} else {
+					value_bytes++;
 				}
 			} else if (c == '>') {
 				in_tag = false;
 			} else if (IsDOMCostSpace(c)) {
 				after_space = true;
+				unquoted = false;
 			} else if (c == '=') {
 				values++;
 				after_equals = true;
 				after_space = false;
+				if (strcmp(name, "id") == 0 || strcmp(name, "name") == 0 || strcmp(name, "xml:id") == 0) {
+					ids++;
+				}
 			} else if (after_equals) {
 				after_equals = false;
 				after_space = false;
 				if (c == '"' || c == '\'') {
 					quote = c;
+				} else {
+					unquoted = true;
+					value_bytes++;
 				}
 			} else {
 				if (after_space && c != '/') {
 					attributes++;
+					if (++tag_attributes > DOM_UNCROWDED_ATTRIBUTES) {
+						crowded_attributes++;
+					}
+					name_size = 0;
+					unquoted = false;
+				} else if (unquoted) {
+					value_bytes++;
+				}
+				if (!unquoted && name_size < sizeof(name) - 1) {
+					name[name_size++] = letter ? static_cast<char>(c | 0x20) : c;
+					name[name_size] = '\0';
 				}
 				after_space = false;
 			}
@@ -61,6 +81,10 @@ void DOMCostCounter::Feed(const char *data, idx_t size) {
 			in_tag = true;
 			after_equals = false;
 			after_space = false;
+			unquoted = false;
+			tag_attributes = 0;
+			name_size = 0;
+			name[0] = '\0';
 		}
 		last = c;
 	}
