@@ -125,7 +125,7 @@ inline	text	[world]
 query I
 SELECT duck_blocks_to_html(html_to_duck_blocks('<div>a <!--c--> <b>b</b></div>'));
 ----
-a  <strong>b</strong>
+a <strong>b</strong>
 
 query III
 SELECT b.kind, b.element_type, '[' || b.content || ']'
@@ -133,7 +133,6 @@ FROM (SELECT unnest(html_to_duck_blocks('<div>a <!--c--> <b>b</b></div>')) b);
 ----
 block	plain	NULL
 inline	text	[a ]
-inline	text	[ ]
 inline	bold	[b]
 
 statement ok
@@ -144,7 +143,6 @@ SELECT kind, element_type, '[' || content || ']' FROM read_html_blocks('__TEST_D
 ----
 block	plain	NULL
 inline	text	[a ]
-inline	text	[ ]
 inline	bold	[b]
 
 # A <span> with a class splits the run.
@@ -314,3 +312,14 @@ query I
 SELECT duck_blocks_to_html(html_to_duck_blocks('<div>a <picture><source srcset="s"><img src="i"></picture> b</div>'));
 ----
 a <img src="i"> b
+
+# Two spaces around a comment or <script> collapse to one.
+query I
+SELECT duck_blocks_to_html(html_to_duck_blocks('<div>a <!-- c --> b</div>'));
+----
+a b
+
+query I
+SELECT duck_blocks_to_html(html_to_duck_blocks('<div>a <script>x</script> <!-- c --> b</div>'));
+----
+a b
