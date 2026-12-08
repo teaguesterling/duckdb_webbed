@@ -1793,6 +1793,7 @@ void WebbedDuckBlockFunctions::DuckBlocksToHtmlFunction(DataChunk &args, Express
 		std::set<size_t> consumed_indices; // Track consumed inline children
 		vector<OpenContainer> open_containers;
 		std::set<std::string> note_ids = InlineNoteIds(blocks_list);
+		std::streamoff plain_end = -1; // Output length after the last plain block
 
 		// Use index-based iteration for consuming look-ahead
 		for (size_t block_idx = 0; block_idx < blocks_list.size(); block_idx++) {
@@ -2192,6 +2193,15 @@ void WebbedDuckBlockFunctions::DuckBlocksToHtmlFunction(DataChunk &args, Express
 				// had. Deliberately NOT <p>: a paragraph wrapper would assert
 				// paragraph semantics plain exists specifically to deny, and would
 				// break the round trip (see duck_block_html_structure.test).
+				//
+				// With no tag between two sibling plain runs their words would join, so a newline goes between them.
+				// HTML shows it as one space and it adds no element. A run that already ends in whitespace needs none.
+				if (plain_end > 0 && plain_end == static_cast<std::streamoff>(html.tellp())) {
+					html.seekg(plain_end - 1);
+					if (!StringUtil::CharacterIsSpace(static_cast<char>(html.peek()))) {
+						html << '\n';
+					}
+				}
 				if (!content.empty()) {
 					if (encoding == DuckBlockTypes::ENCODING_HTML) {
 						html << content;
@@ -2200,6 +2210,7 @@ void WebbedDuckBlockFunctions::DuckBlocksToHtmlFunction(DataChunk &args, Express
 					}
 				}
 				ConsumeInlineChildren(blocks_list, block_idx, consumed_indices, html, cur_level);
+				plain_end = static_cast<std::streamoff>(html.tellp());
 			} else {
 				// Terminal fallback. Deliberately ugly: a fallback that renders
 				// cleanly is a fallback nobody fixes. Text is preserved and the
