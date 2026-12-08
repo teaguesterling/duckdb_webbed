@@ -573,22 +573,21 @@ static bool IsBlockLevelTag(const std::string &tag) {
 	       tag == "dl" || tag == "dt" || tag == "dd" || IsJsonLeafTag(tag) || !SectionRoleForTag(tag).empty();
 }
 
-// HasBlockChildren caches its answer per node in xmlNode::_private, which libxml2 leaves to applications. Each level
+// BlockChildren caches its answer per node in xmlNode::_private, which libxml2 leaves to applications. Each level
 // of a nested wrapper asks again, and each answer recurses through the whole subtree. Without the cache, a chain of
 // wrappers costs depth times width. HtmlToDuckBlocks parses the document it walks and frees it on return.
-static void *const HAS_BLOCK_CHILDREN_NO = reinterpret_cast<void *>(1);
-static void *const HAS_BLOCK_CHILDREN_YES = reinterpret_cast<void *>(2);
+// The values start at 1 because 0 means "not computed", and are ordered: the largest one found wins.
+static constexpr uintptr_t BLOCKS_NONE = 1;
+static constexpr uintptr_t BLOCKS_IMG_ONLY = 2;
+static constexpr uintptr_t BLOCKS_OTHER = 3;
 
-// True when `node` has at least one BLOCK-level element child, ignoring
-// non-content subtrees. Distinct from HasElementChildren, which cannot tell a
-// block child from an inline one -- a container holding only inlines must route
-// to ExtractInlineElements or its formatting is dropped entirely.
-static bool HasBlockChildren(xmlNodePtr node) {
+// Which BLOCK-level elements `node` has as children, ignoring non-content subtrees.
+static uintptr_t BlockChildren(xmlNodePtr node) {
 	if (node->_private) {
-		return node->_private == HAS_BLOCK_CHILDREN_YES;
+		return reinterpret_cast<uintptr_t>(node->_private);
 	}
-	bool found = false;
-	for (xmlNodePtr c = node->children; c && !found; c = c->next) {
+	uintptr_t found = BLOCKS_NONE;
+	for (xmlNodePtr c = node->children; c && found != BLOCKS_OTHER; c = c->next) {
 		if (c->type != XML_ELEMENT_NODE || !c->name) {
 			continue;
 		}
@@ -598,10 +597,19 @@ static bool HasBlockChildren(xmlNodePtr node) {
 		}
 		// A transparent wrapper is walked through, so a block inside it counts
 		// as a block child of this node.
-		found = IsBlockLevelTag(tag) || HasBlockChildren(c);
+		auto kind = tag == "img" ? BLOCKS_IMG_ONLY : IsBlockLevelTag(tag) ? BLOCKS_OTHER : BlockChildren(c);
+		found = kind > found ? kind : found;
 	}
-	node->_private = found ? HAS_BLOCK_CHILDREN_YES : HAS_BLOCK_CHILDREN_NO;
+	node->_private = reinterpret_cast<void *>(found);
 	return found;
+}
+
+// True when `node` has at least one BLOCK-level element child. Distinct from
+// HasElementChildren, which cannot tell a block child from an inline one -- a
+// container holding only inlines must route to ExtractInlineElements or its
+// formatting is dropped entirely.
+static bool HasBlockChildren(xmlNodePtr node) {
+	return BlockChildren(node) != BLOCKS_NONE;
 }
 
 // Attribute list for a single walked/extracted node. A vector, not a
@@ -1035,7 +1043,8 @@ static bool IsAtBlockBoundary(xmlNodePtr node, bool forward) {
 			}
 			std::string tag(reinterpret_cast<const char *>(sib->name));
 			if (!IsNonContentTag(tag)) {
-				return !IsImageOnly(sib) && (is_block(tag) || HasBlockChildren(sib));
+				// An image is inline to a browser, so a wrapper is a boundary only for some other block inside it.
+				return !IsImageOnly(sib) && (is_block(tag) || BlockChildren(sib) == BLOCKS_OTHER);
 			}
 		}
 		node = node->parent;
