@@ -992,6 +992,28 @@ static bool IsLooseInlineStart(xmlNodePtr node) {
 	return !HasBlockChildren(node);
 }
 
+// True for an <img>, alone or as the only content of wrappers (<a><img></a>). IsBlockLevelTag lists img because the
+// walk emits a block for it, but a browser shows it inline, so it is not a boundary for the edge trim.
+static bool IsImageOnly(xmlNodePtr node) {
+	while (node && node->type == XML_ELEMENT_NODE) {
+		if (xmlStrEqual(node->name, BAD_CAST "img")) {
+			return true;
+		}
+		xmlNodePtr only = nullptr;
+		for (xmlNodePtr c = node->children; c; c = c->next) {
+			if (c->type == XML_COMMENT_NODE || xmlIsBlankNode(c)) {
+				continue;
+			}
+			if (only) {
+				return false;
+			}
+			only = c;
+		}
+		node = only;
+	}
+	return false;
+}
+
 // True when the start (or, with `forward`, the end) of a loose inline run is a block boundary: past comments, blank
 // text and non-content elements, the next thing is a block, or the run reaches the edge of a block parent. The run
 // also stops at nodes that are not blocks (a comment, <span class>, <time>), where the word space is content.
@@ -1009,7 +1031,7 @@ static bool IsAtBlockBoundary(xmlNodePtr node, bool forward) {
 			}
 			std::string tag(reinterpret_cast<const char *>(sib->name));
 			if (!IsNonContentTag(tag)) {
-				return is_block(tag) || HasBlockChildren(sib);
+				return !IsImageOnly(sib) && (is_block(tag) || HasBlockChildren(sib));
 			}
 		}
 		node = node->parent;
