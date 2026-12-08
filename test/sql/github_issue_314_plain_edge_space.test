@@ -192,3 +192,115 @@ block	plain	[Posted ]
 block	plain	NULL
 inline	text	[ by ]
 inline	bold	[me]
+
+# An <img> is inline: the spaces around it stay. Alone or inside a wrapper.
+
+query I
+SELECT duck_blocks_to_html(html_to_duck_blocks('<div>Press <img src="i"> to continue</div>'));
+----
+Press <img src="i"> to continue
+
+query I
+SELECT duck_blocks_to_html(html_to_duck_blocks('<ul><li>see <img src="i"> here</li></ul>'));
+----
+<ul><li>see <img src="i"> here</li></ul>
+
+query I
+SELECT duck_blocks_to_html(html_to_duck_blocks('<div>Press <a href="u"><img src="i"></a> to continue</div>'));
+----
+Press <img src="i"> to continue
+
+statement ok
+COPY (SELECT '<div>Press <img src="i" alt="x"> to continue</div>') TO '__TEST_DIR__/gh316_1.html' (FORMAT csv, HEADER false, QUOTE '', DELIMITER E'\t');
+
+query III
+SELECT kind, element_type, '[' || content || ']' FROM read_html_blocks('__TEST_DIR__/gh316_1.html') ORDER BY element_order;
+----
+block	plain	[Press ]
+block	image	[x]
+block	plain	[ to continue]
+
+statement ok
+COPY (SELECT '<ul><li>see <img src="i" alt="x"> here</li></ul>') TO '__TEST_DIR__/gh316_2.html' (FORMAT csv, HEADER false, QUOTE '', DELIMITER E'\t');
+
+query III
+SELECT kind, element_type, '[' || content || ']' FROM read_html_blocks('__TEST_DIR__/gh316_2.html') ORDER BY element_order;
+----
+block	list	NULL
+block	list_item	NULL
+block	plain	[see ]
+block	image	[x]
+block	plain	[ here]
+
+statement ok
+COPY (SELECT '<div>Press <a href="u"><img src="i" alt="x"></a> to continue</div>') TO '__TEST_DIR__/gh316_3.html' (FORMAT csv, HEADER false, QUOTE '', DELIMITER E'\t');
+
+query III
+SELECT kind, element_type, '[' || content || ']' FROM read_html_blocks('__TEST_DIR__/gh316_3.html') ORDER BY element_order;
+----
+block	plain	[Press ]
+block	image	[x]
+block	plain	[ to continue]
+
+# A comment, <script> or <style> does not split a loose inline run, and emits nothing.
+
+query I
+SELECT duck_blocks_to_html(html_to_duck_blocks('<div>$<!-- -->5 for 2 item<!-- -->s</div>'));
+----
+$5 for 2 items
+
+statement ok
+COPY (SELECT '<div>$<!-- -->5 for 2 item<!-- -->s</div>') TO '__TEST_DIR__/gh316_4.html' (FORMAT csv, HEADER false, QUOTE '', DELIMITER E'\t');
+
+query III
+SELECT kind, element_type, '[' || content || ']' FROM read_html_blocks('__TEST_DIR__/gh316_4.html') ORDER BY element_order;
+----
+block	plain	NULL
+inline	text	[$]
+inline	text	[5 for 2 item]
+inline	text	[s]
+
+query I
+SELECT duck_blocks_to_html(html_to_duck_blocks('<div>foo<!-- c -->bar</div>'));
+----
+foobar
+
+statement ok
+COPY (SELECT '<div>foo<!-- c -->bar</div>') TO '__TEST_DIR__/gh316_5.html' (FORMAT csv, HEADER false, QUOTE '', DELIMITER E'\t');
+
+query III
+SELECT kind, element_type, '[' || content || ']' FROM read_html_blocks('__TEST_DIR__/gh316_5.html') ORDER BY element_order;
+----
+block	plain	NULL
+inline	text	[foo]
+inline	text	[bar]
+
+query I
+SELECT duck_blocks_to_html(html_to_duck_blocks('<div>foo<script>x()</script>bar</div>'));
+----
+foobar
+
+statement ok
+COPY (SELECT '<div>foo<script>x()</script>bar</div>') TO '__TEST_DIR__/gh316_6.html' (FORMAT csv, HEADER false, QUOTE '', DELIMITER E'\t');
+
+query III
+SELECT kind, element_type, '[' || content || ']' FROM read_html_blocks('__TEST_DIR__/gh316_6.html') ORDER BY element_order;
+----
+block	plain	NULL
+inline	text	[foo]
+inline	text	[bar]
+
+query I
+SELECT duck_blocks_to_html(html_to_duck_blocks('<div>foo<style>p{}</style>bar</div>'));
+----
+foobar
+
+statement ok
+COPY (SELECT '<div>foo<style>p{}</style>bar</div>') TO '__TEST_DIR__/gh316_7.html' (FORMAT csv, HEADER false, QUOTE '', DELIMITER E'\t');
+
+query III
+SELECT kind, element_type, '[' || content || ']' FROM read_html_blocks('__TEST_DIR__/gh316_7.html') ORDER BY element_order;
+----
+block	plain	NULL
+inline	text	[foo]
+inline	text	[bar]
