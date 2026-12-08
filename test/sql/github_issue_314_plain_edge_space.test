@@ -59,3 +59,38 @@ FROM (SELECT unnest(html_to_duck_blocks(E'<p>para\n<ul><li>x</li></ul>')) b);
 block	paragraph	[para ]
 block	list	NULL
 block	list_item	[x]
+
+# An inline wrapper at the trailing edge of a run.
+query III
+SELECT b.kind, b.element_type, '[' || b.content || ']'
+FROM (SELECT unnest(html_to_duck_blocks(E'<ul><li><span>outer\n</span><ul><li>inner</li></ul></li></ul>')) b);
+----
+block	list	NULL
+block	list_item	NULL
+block	plain	NULL
+inline	span	[outer]
+block	list	NULL
+block	list_item	[inner]
+
+# An inline wrapper at the leading edge of a run.
+query III
+SELECT b.kind, b.element_type, '[' || b.content || ']'
+FROM (SELECT unnest(html_to_duck_blocks(E'<ul><li><ul><li>inner</li></ul><b>\nafter</b></li></ul>')) b);
+----
+block	list	NULL
+block	list_item	NULL
+block	list	NULL
+block	list_item	[inner]
+block	plain	NULL
+inline	bold	[after]
+
+# Nested wrappers: the edge text is two levels down.
+query III
+SELECT b.kind, b.element_type, '[' || b.content || ']'
+FROM (SELECT unnest(html_to_duck_blocks(E'<div><i><b>\ndeep\n</b></i><ul><li>x</li></ul></div>')) b);
+----
+block	plain	NULL
+inline	italic	NULL
+inline	bold	[deep]
+block	list	NULL
+block	list_item	[x]
