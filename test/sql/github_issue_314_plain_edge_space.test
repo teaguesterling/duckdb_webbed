@@ -323,3 +323,45 @@ query I
 SELECT duck_blocks_to_html(html_to_duck_blocks('<div>a <script>x</script> <!-- c --> b</div>'));
 ----
 a b
+
+# A wrapper that holds an image and anything else that is not a block keeps the spaces too (#316).
+
+query I
+SELECT duck_blocks_to_html(html_to_duck_blocks('<div>see <a href="u"><img src="i"> label</a> now</div>'));
+----
+see <img src="i"> now
+
+query I
+SELECT duck_blocks_to_html(html_to_duck_blocks('<div>see <a href="u">docs <img src="i"></a> now</div>'));
+----
+see <img src="i"> now
+
+query I
+SELECT duck_blocks_to_html(html_to_duck_blocks('<div>see <a href="u"><img src="i"><img src="j"></a> now</div>'));
+----
+see <img src="i"><img src="j"> now
+
+query I
+SELECT duck_blocks_to_html(html_to_duck_blocks('<div>see <a href="u"><img src="i"><br></a> now</div>'));
+----
+see <img src="i"> now
+
+query I
+SELECT duck_blocks_to_html(html_to_duck_blocks('<div>see <a href="u"><svg/><img src="i"></a> now</div>'));
+----
+see <img src="i"> now
+
+query I
+SELECT duck_blocks_to_html(html_to_duck_blocks('<div>see <b><img src="i"> b</b> now</div>'));
+----
+see <img src="i"> now
+
+query I
+SELECT duck_blocks_to_html(html_to_duck_blocks('<ul><li>see <a href="u"><img src="i"> label</a> now</li></ul>'));
+----
+<ul><li>see <img src="i"> now</li></ul>
+
+query I
+SELECT duck_blocks_to_html(html_to_duck_blocks('<div>see <a href="u"><picture><img src="i"></picture> t</a> now</div>'));
+----
+see <img src="i"> now
