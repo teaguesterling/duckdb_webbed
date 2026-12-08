@@ -992,6 +992,33 @@ static bool IsLooseInlineStart(xmlNodePtr node) {
 	return !HasBlockChildren(node);
 }
 
+// True when the start (or, with `forward`, the end) of a loose inline run is a block boundary: past comments, blank
+// text and non-content elements, the next thing is a block, or the run reaches the edge of a block parent. The run
+// also stops at nodes that are not blocks (a comment, <span class>, <time>), where the word space is content.
+static bool IsAtBlockBoundary(xmlNodePtr node, bool forward) {
+	auto is_block = [](const std::string &tag) {
+		return tag == "div" || tag == "body" || IsBlockLevelTag(tag);
+	};
+	while (true) {
+		for (xmlNodePtr sib = forward ? node->next : node->prev; sib; sib = forward ? sib->next : sib->prev) {
+			if (sib->type == XML_COMMENT_NODE || xmlIsBlankNode(sib)) {
+				continue;
+			}
+			if (sib->type != XML_ELEMENT_NODE || !sib->name) {
+				return false;
+			}
+			std::string tag(reinterpret_cast<const char *>(sib->name));
+			if (!IsNonContentTag(tag)) {
+				return is_block(tag) || HasBlockChildren(sib);
+			}
+		}
+		node = node->parent;
+		if (!node || node->type != XML_ELEMENT_NODE || is_block(reinterpret_cast<const char *>(node->name))) {
+			return true;
+		}
+	}
+}
+
 // Emit a container block, then recurse into its children one level deeper.
 static void EmitContainerAndRecurse(xmlNodePtr node, const std::string &block_type, int32_t level, int32_t &order,
                                     DuckBlockSink &blocks, OrderedAttrs &attrs, const CaptureSpec &spec);
@@ -1040,21 +1067,22 @@ static void WalkBlockNode(xmlNodePtr node, int32_t level, int32_t &order, DuckBl
 			while (IsLooseInlineStart(run_end)) {
 				run_end = run_end->next;
 			}
-			// A `plain` block's edges are block boundaries, where a browser renders no space. The edge text
-			// can be inside inline wrappers, so go down to it, but not into whitespace-preserving elements.
-			// The text is already collapsed, so each edge holds at most one ' '.
+			// A browser renders no space at a block boundary. The edge text can be inside inline wrappers, so go
+			// down to it, but not into whitespace-preserving elements. The text is already collapsed, so each edge
+			// holds at most one ' '.
 			xmlNodePtr first = child;
 			while (first->children && !XMLUtils::IsWhitespacePreservingElement(first->name)) {
 				first = first->children;
 			}
-			xmlNodePtr last = run_end ? run_end->prev : node->last;
+			xmlNodePtr run_last = run_end ? run_end->prev : node->last;
+			xmlNodePtr last = run_last;
 			while (last->last && !XMLUtils::IsWhitespacePreservingElement(last->name)) {
 				last = last->last;
 			}
-			if (first->type == XML_TEXT_NODE && first->content[0] == ' ') {
+			if (first->type == XML_TEXT_NODE && first->content[0] == ' ' && IsAtBlockBoundary(child, false)) {
 				memmove(first->content, first->content + 1, strlen(reinterpret_cast<char *>(first->content)));
 			}
-			if (last->type == XML_TEXT_NODE) {
+			if (last->type == XML_TEXT_NODE && IsAtBlockBoundary(run_last, true)) {
 				auto len = strlen(reinterpret_cast<char *>(last->content));
 				if (len > 0 && last->content[len - 1] == ' ') {
 					last->content[len - 1] = '\0';
