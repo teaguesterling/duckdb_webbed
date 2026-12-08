@@ -87,3 +87,32 @@ query I
 SELECT (html_to_duck_blocks('<table><tr><td><b>Lin</b>coln</td></tr></table>'))[1].content;
 ----
 {"headers":[],"rows":[["Lincoln"]]}
+
+# Sibling plain blocks are written apart (#316). Without a separator the words join.
+query I
+SELECT replace(duck_blocks_to_html(html_to_duck_blocks('<div>a <div>d</div> b</div>'))::VARCHAR, chr(10), '\n');
+----
+a\nd\nb
+
+# The same for plain blocks that hold inline children.
+query I
+SELECT replace(duck_blocks_to_html(html_to_duck_blocks('<div>a <div><em>d</em></div> <strong>b</strong></div>'))::VARCHAR, chr(10), '\n');
+----
+a\n<em>d</em>\n<strong>b</strong>
+
+# A tag already separates these, so no newline is added.
+query I
+SELECT replace(duck_blocks_to_html(html_to_duck_blocks('<ul><li>outer<ul><li>in</li></ul>tail</li></ul>'))::VARCHAR, chr(10), '\n');
+----
+<ul><li>outer<ul><li>in</li></ul>tail</li></ul>
+
+query I
+SELECT replace(duck_blocks_to_html(html_to_duck_blocks('<p>x</p> y <p>z</p>'))::VARCHAR, chr(10), '\n');
+----
+<p>x</p>y<p>z</p>
+
+# A tight list item gains no wrapper and no newline.
+query I
+SELECT replace(duck_blocks_to_html(html_to_duck_blocks('<ul><li>one</li><li>two</li></ul>'))::VARCHAR, chr(10), '\n');
+----
+<ul><li>one</li><li>two</li></ul>
