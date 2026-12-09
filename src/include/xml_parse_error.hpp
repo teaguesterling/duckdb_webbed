@@ -22,6 +22,10 @@ struct XMLParseFailure {
 	// The open elements when the error was raised, as an XPath such as /root/item/name.
 	std::string element_path;
 	bool captured = false;
+	// The size in bytes of the input, when the caller knows it: the whole content for a parse of a buffer, the file
+	// size for a parse of a seekable handle. The parse may stop before the end. The error reports the size, so input
+	// that was cut short shows as a smaller size than the user expects (#285).
+	optional_idx input_size;
 
 	// Record the context's last error when the handler didn't see a fatal one, such as an argument error.
 	void CaptureLastError(xmlParserCtxtPtr ctxt);

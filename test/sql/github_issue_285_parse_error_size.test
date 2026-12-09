@@ -1,0 +1,54 @@
+# name: test/sql/github_issue_285_parse_error_size.test
+# description: A parse error names the size of the file it read, so a file that was cut short shows itself (#285)
+# group: [sql]
+
+require webbed
+
+# A file cut off inside a start tag, as a 10 MiB object of a larger file was in #285.
+statement ok
+COPY (SELECT '<TABLE><COMPO><code>1</code></COMPO><COMPO><code_confia'::BLOB) TO '{TEST_DIR}/cut_off.xml' (FORMAT BLOB);
+
+query I
+SELECT size FROM read_blob('{TEST_DIR}/cut_off.xml');
+----
+55
+
+# The DOM parse, at bind and in read_xml_objects
+statement error
+SELECT * FROM read_xml('{TEST_DIR}/cut_off.xml');
+----
+The file has 55 bytes.
+
+statement error
+SELECT * FROM read_xml('{TEST_DIR}/cut_off.xml', columns := {'code': 'INTEGER'});
+----
+The file has 55 bytes.
+
+statement error
+SELECT * FROM read_xml_objects('{TEST_DIR}/cut_off.xml');
+----
+The file has 55 bytes.
+
+# The streamed parse
+statement error
+SELECT * FROM read_xml('{TEST_DIR}/cut_off.xml', maximum_file_size := 1);
+----
+The file has 55 bytes.
+
+# The size line comes before the ignore_errors hint
+statement error
+SELECT * FROM read_xml('{TEST_DIR}/cut_off.xml');
+----
+<REGEX>:.*\nThe file has 55 bytes\.\nPass ignore_errors := true.*
+
+statement ok
+SET errors_as_json = true
+
+statement error
+SELECT * FROM read_xml('{TEST_DIR}/cut_off.xml');
+----
+"input_size":"55"
+
+statement ok
+SET errors_as_json = false
+

@@ -424,6 +424,10 @@ xmlDocPtr XMLRecordStream::TakeDocument() {
 // libxml2 stops the SAX callbacks at a fatal error, so the record state still describes where it happened.
 void XMLRecordStream::ThrowParseError() {
 	failure.CaptureLastError(ctxt);
+	// A seekable file's size is known before the parse ends. A pipe's is not.
+	if (file && file->CanSeek()) {
+		failure.input_size = file->GetFileSize();
+	}
 	if (state.record_depth == 0) {
 		ThrowXMLParseError(filename, failure);
 	}
