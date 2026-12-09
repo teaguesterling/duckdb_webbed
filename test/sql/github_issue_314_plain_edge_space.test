@@ -50,13 +50,13 @@ block	list_item	NULL
 inline	text	[a ]
 inline	bold	[b]
 
-# <p> text before a block child. The parser closes the <p>, so this is a paragraph and not a `plain` run:
-# it is outside this fix, and this pins that the fix leaves it alone.
+# <p> text before a block child. The parser closes the <p>, so this is a paragraph and not a `plain` run (#319):
+# its trailing space goes too.
 query III
 SELECT b.kind, b.element_type, '[' || b.content || ']'
 FROM (SELECT unnest(html_to_duck_blocks(E'<p>para\n<ul><li>x</li></ul>')) b);
 ----
-block	paragraph	[para ]
+block	paragraph	[para]
 block	list	NULL
 block	list_item	[x]
 

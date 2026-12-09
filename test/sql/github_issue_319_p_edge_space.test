@@ -1,0 +1,143 @@
+# name: test/sql/github_issue_319_p_edge_space.test
+# description: Text at the end of a <p> that a block follows has no trailing space
+# group: [sql]
+
+require webbed
+
+# The parser closes a <p> at a block child, so its last text is a paragraph's text and not a loose run (#319).
+# A browser renders no space there, and Pandoc drops it.
+
+# issue input
+query III
+SELECT b.kind, b.element_type, '[' || b.content || ']'
+FROM (SELECT unnest(html_to_duck_blocks(E'<p>para\n<ul><li>x</li></ul>')) b);
+----
+block	paragraph	[para]
+block	list	NULL
+block	list_item	[x]
+
+# inline wrapper at the trailing edge
+query III
+SELECT b.kind, b.element_type, '[' || b.content || ']'
+FROM (SELECT unnest(html_to_duck_blocks(E'<p><span>para\n</span><ul><li>x</li></ul>')) b);
+----
+block	paragraph	NULL
+inline	span	[para]
+block	list	NULL
+block	list_item	[x]
+
+# comment after the text
+query III
+SELECT b.kind, b.element_type, '[' || b.content || ']'
+FROM (SELECT unnest(html_to_duck_blocks(E'<p>para\n<!-- c --><ul><li>x</li></ul>')) b);
+----
+block	paragraph	[para]
+block	list	NULL
+block	list_item	[x]
+
+# image: spaces before it stay, the one after it goes
+query III
+SELECT b.kind, b.element_type, '[' || b.content || ']'
+FROM (SELECT unnest(html_to_duck_blocks(E'<p>see <img src="i" alt="x">\n<ul><li>x</li></ul>')) b);
+----
+block	paragraph	NULL
+inline	text	[see ]
+inline	image	[x]
+block	list	NULL
+block	list_item	[x]
+
+# linebreak
+query III
+SELECT b.kind, b.element_type, '[' || b.content || ']'
+FROM (SELECT unnest(html_to_duck_blocks(E'<p>a<br>\n<ul><li>x</li></ul>')) b);
+----
+block	paragraph	NULL
+inline	text	[a]
+inline	linebreak	NULL
+block	list	NULL
+block	list_item	[x]
+
+# bold before the edge: the space inside the run stays
+query III
+SELECT b.kind, b.element_type, '[' || b.content || ']'
+FROM (SELECT unnest(html_to_duck_blocks(E'<p>a <b>b</b>\n<ul><li>x</li></ul>')) b);
+----
+block	paragraph	NULL
+inline	text	[a ]
+inline	bold	[b]
+block	list	NULL
+block	list_item	[x]
+
+# <p> not followed by a block (a span): today's output
+query III
+SELECT b.kind, b.element_type, '[' || b.content || ']'
+FROM (SELECT unnest(html_to_duck_blocks(E'<p>para\n</p><span>z</span>')) b);
+----
+block	paragraph	[para ]
+block	plain	NULL
+inline	span	[z]
+
+# <p> with inline children, not followed by a block
+query III
+SELECT b.kind, b.element_type, '[' || b.content || ']'
+FROM (SELECT unnest(html_to_duck_blocks(E'<p>a <b>b</b> </p><span>z</span>')) b);
+----
+block	paragraph	NULL
+inline	text	[a ]
+inline	bold	[b]
+inline	text	[ ]
+block	plain	NULL
+inline	span	[z]
+
+# The renderer: duck_blocks_to_html
+query I
+SELECT duck_blocks_to_html(html_to_duck_blocks(E'<p>para\n<ul><li>x</li></ul>'));
+----
+<p>para</p><ul><li>x</li></ul>
+
+query I
+SELECT duck_blocks_to_html(html_to_duck_blocks(E'<p><span>para\n</span><ul><li>x</li></ul>'));
+----
+<p><span>para</span></p><ul><li>x</li></ul>
+
+query I
+SELECT duck_blocks_to_html(html_to_duck_blocks(E'<p>para\n<!-- c --><ul><li>x</li></ul>'));
+----
+<p>para</p><ul><li>x</li></ul>
+
+query I
+SELECT duck_blocks_to_html(html_to_duck_blocks(E'<p>see <img src="i" alt="x">\n<ul><li>x</li></ul>'));
+----
+<p>see <img src="i" alt="x"></p><ul><li>x</li></ul>
+
+query I
+SELECT duck_blocks_to_html(html_to_duck_blocks(E'<p>a<br>\n<ul><li>x</li></ul>'));
+----
+<p>a<br></p><ul><li>x</li></ul>
+
+query I
+SELECT duck_blocks_to_html(html_to_duck_blocks(E'<p>para\n</p><span>z</span>'));
+----
+<p>para </p><span>z</span>
+
+# read_html_blocks gives the same blocks as html_to_duck_blocks
+statement ok
+COPY (SELECT E'<p>para\n<ul><li>x</li></ul>') TO '__TEST_DIR__/gh319_0.html' (FORMAT csv, HEADER false, QUOTE '', DELIMITER E'\t');
+
+query III
+SELECT kind, element_type, '[' || content || ']' FROM read_html_blocks('__TEST_DIR__/gh319_0.html') ORDER BY element_order;
+----
+block	paragraph	[para]
+block	list	NULL
+block	list_item	[x]
+
+statement ok
+COPY (SELECT E'<p><span>para\n</span><ul><li>x</li></ul>') TO '__TEST_DIR__/gh319_1.html' (FORMAT csv, HEADER false, QUOTE '', DELIMITER E'\t');
+
+query III
+SELECT kind, element_type, '[' || content || ']' FROM read_html_blocks('__TEST_DIR__/gh319_1.html') ORDER BY element_order;
+----
+block	paragraph	NULL
+inline	span	[para]
+block	list	NULL
+block	list_item	[x]
