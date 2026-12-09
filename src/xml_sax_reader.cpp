@@ -29,6 +29,17 @@ static bool NameEquals(const std::string &name, const xmlChar *localname, const 
 	return name == local;
 }
 
+// root_element: the local name, or prefix:name to match the prefix as well (issue #323; DOM does the same).
+static bool RootNameMatches(const std::string &name, const xmlChar *localname, const xmlChar *prefix) {
+	auto local = reinterpret_cast<const char *>(localname);
+	auto colon = name.find(':');
+	if (colon == std::string::npos) {
+		return name == local;
+	}
+	return prefix && name.compare(0, colon, reinterpret_cast<const char *>(prefix)) == 0 &&
+	       name.compare(colon + 1, std::string::npos, local) == 0;
+}
+
 // Reads xsi:nil from the built element as ApplyXsiNil does, with entities expanded and DTD defaults left out.
 static bool IsXsiNilElement(xmlNodePtr node) {
 	xmlAttrPtr nil_attr = xmlHasNsProp(node, BAD_CAST "nil", BAD_CAST XMLSchemaInference::XSI_NAMESPACE_URI);
@@ -98,8 +109,7 @@ static void StreamStartElement(void *ctx, const xmlChar *localname, const xmlCha
 				s.sample_start_bytes = s.consumed_bytes;
 			}
 			std::fill(s.holds_record.begin(), s.holds_record.end(), true);
-		} else if (!s.root_element.empty() && s.root_depth == 0 &&
-		           NameEquals(s.root_element, localname, prefix, s.keep_prefix)) {
+		} else if (!s.root_element.empty() && s.root_depth == 0 && RootNameMatches(s.root_element, localname, prefix)) {
 			s.root_depth = s.depth;
 		}
 	}
@@ -349,6 +359,10 @@ bool XMLRecordStream::ParseChunk() {
 		ThrowParseError();
 	}
 	finished = terminate;
+	if (finished && !state.root_element.empty() && state.root_depth == 0 && state.record_tag.empty() &&
+	    !state.use_record_path && !state.root_is_record) {
+		throw InvalidInputException("root_element '%s' matched no element in the document.", state.root_element);
+	}
 	return !finished;
 }
 
