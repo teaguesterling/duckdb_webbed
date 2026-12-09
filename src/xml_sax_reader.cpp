@@ -324,12 +324,19 @@ bool XMLRecordStream::ParseChunk() {
 	if (unread_offset == unread.size()) {
 		auto read_size = next_read_size;
 		next_read_size = MinValue<idx_t>(read_size * 2, MAX_READ_SIZE);
+		// A non-seekable input's prefix can be larger than the largest read. Free it once the parser has it.
+		if (unread.capacity() > MAX_READ_SIZE) {
+			std::string().swap(unread);
+		}
 		// Reserve the largest read once, so the buffer does not move as reads grow. Its pages fill only as reads do.
 		unread.clear();
 		unread.reserve(MAX_READ_SIZE);
 		unread.resize(read_size);
-		auto got = NumericCast<idx_t>(file->Read(&unread[0], read_size));
-		unread.resize(got);
+		auto got = file->Read(&unread[0], read_size);
+		if (got < 0) {
+			throw IOException("Could not read from file \"%s\"", filename);
+		}
+		unread.resize(UnsafeNumericCast<idx_t>(got));
 		unread_offset = 0;
 	}
 	const char *data = unread.data() + unread_offset;
