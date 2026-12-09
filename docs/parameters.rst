@@ -51,7 +51,7 @@ Schema Inference Parameters
    * - ``root_element``
      - VARCHAR
      - NULL
-     - Specify the XML root element name for schema inference
+     - The first element, in document order, whose local name is this value (``prefix:name`` also matches the prefix); its child elements are the rows. DOM and streaming reads agree. A name that matches no element raises an error that names the file.
    * - ``inference_mode``
      - VARCHAR
      - 'auto'
