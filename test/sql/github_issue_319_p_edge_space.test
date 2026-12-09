@@ -68,6 +68,15 @@ inline	bold	[b]
 block	list	NULL
 block	list_item	[x]
 
+# a comment between the text and the last space: both spaces go
+query III
+SELECT b.kind, b.element_type, '[' || b.content || ']'
+FROM (SELECT unnest(html_to_duck_blocks(E'<p>a <!-- c --> </p><ul><li>x</li></ul>')) b);
+----
+block	paragraph	[a]
+block	list	NULL
+block	list_item	[x]
+
 # <p> not followed by a block (a span): today's output
 query III
 SELECT b.kind, b.element_type, '[' || b.content || ']'
