@@ -1,0 +1,35 @@
+# name: test/sql/github_issue_285_handle_read_size.test
+# description: A file over 16 MiB parses from its handle in large reads, not one read per libxml2 call (#285)
+# group: [sql]
+
+require webbed
+
+# Over 16 MiB, so read_xml parses it from its handle. maximum_file_size above its size keeps it out of the stream.
+statement ok
+COPY (SELECT '<root>' || repeat('<item><n>1</n></item>', 1000000) || '</root>') TO '__TEST_DIR__/handle_read_size.xml' (HEADER false, QUOTE '', DELIMITER '\x01');
+
+query I
+SELECT size > 16777216 FROM read_blob('__TEST_DIR__/handle_read_size.xml');
+----
+true
+
+statement ok
+CALL enable_logging('FileSystem', storage := 'memory');
+
+query I
+SELECT count(*) FROM read_xml('__TEST_DIR__/handle_read_size.xml', maximum_file_size := 100000000);
+----
+1000000
+
+# This counts handle reads on a local file. On S3 or HTTP each handle read is one GET, because httpfs does not buffer.
+# libxml2 asks for a few KB at a time. The parse reads 1 MiB first and doubles each read, so one pass over this 21 MB
+# file takes about 6 reads, where it took about 10,000 before. read_xml reads the file twice: once at bind to infer
+# the schema, once in the scan.
+query I
+SELECT count(*) < 30 FROM duckdb_logs
+WHERE type = 'FileSystem' AND message LIKE '%"op":"READ"%' AND message LIKE '%handle_read_size.xml%';
+----
+true
+
+statement ok
+CALL disable_logging();
