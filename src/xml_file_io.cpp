@@ -23,12 +23,69 @@ static bool IsDOMCostSpace(char c) {
 	return c == ' ' || c == '\t' || c == '\n' || c == '\f' || c == '\r';
 }
 
+void DOMCostCounter::SetEncoding(const std::string &name) {
+	auto upper = StringUtil::Upper(name);
+	utf16 = upper == "UTF-16LE" ? 1 : upper == "UTF-16BE" ? 2 : 0;
+	all_high = StringUtil::StartsWith(upper, "ISO-2022");
+	check_utf8 = upper == "UTF-8";
+}
+
 void DOMCostCounter::Feed(const char *data, idx_t size) {
+	if (utf16 == 0) {
+		FeedBytes(data, size);
+		bytes += size;
+		return;
+	}
+	// One byte for a unit under 0x80, and one high byte for any other, which converts to up to three bytes
+	char narrow[4096];
+	idx_t used = 0;
+	for (idx_t i = 0; i < size; i++) {
+		auto byte = static_cast<unsigned char>(data[i]);
+		if (!has_half) {
+			half = byte;
+			has_half = true;
+			continue;
+		}
+		has_half = false;
+		auto low = utf16 == 1 ? half : byte;
+		auto high = utf16 == 1 ? byte : half;
+		if (used + 1 > sizeof(narrow)) {
+			FeedBytes(narrow, used);
+			used = 0;
+		}
+		if (high == 0 && low < 0x80) {
+			narrow[used++] = static_cast<char>(low);
+		} else {
+			narrow[used++] = static_cast<char>(0x80);
+		}
+	}
+	FeedBytes(narrow, used);
+	bytes += size;
+}
+
+void DOMCostCounter::FeedBytes(const char *data, idx_t size) {
 	for (idx_t i = 0; i < size; i++) {
 		char c = data[i];
 		bool letter = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
-		if (static_cast<unsigned char>(c) >= 0x80) {
+		auto byte = static_cast<unsigned char>(c);
+		if (byte >= 0x80 || all_high) {
 			high_bytes++;
+		}
+		if (check_utf8 && !invalid_utf8) {
+			// Lead and continuation bytes only; overlong forms and surrogates are not checked
+			if (continuation > 0) {
+				if ((byte & 0xC0) == 0x80) {
+					continuation--;
+				} else {
+					invalid_utf8 = true;
+				}
+			} else if (byte >= 0x80) {
+				if (byte < 0xC2 || byte > 0xF4) {
+					invalid_utf8 = true;
+				} else {
+					continuation = byte < 0xE0 ? 1 : byte < 0xF0 ? 2 : 3;
+				}
+			}
 		}
 		// Nodes ignore the tag state, so a quote left open in a script can't hide the elements after it.
 		if ((last == '<' && (letter || c == '!' || c == '?')) || (last == '>' && c != '<')) {
@@ -95,7 +152,6 @@ void DOMCostCounter::Feed(const char *data, idx_t size) {
 		}
 		last = c;
 	}
-	bytes += size;
 }
 
 vector<OpenFileInfo> GlobFilePatterns(FileSystem &fs, const vector<string> &patterns, bool skip_missing) {
@@ -318,6 +374,7 @@ XMLDocPtr ParseHTMLFile(FileHandle &handle, const DOMReserve &reserve) {
 	reader.reserve = reserve;
 	std::string encoding = DetectHTMLHandleEncoding(handle, reader.unread);
 	reader.cost.converted = encoding != "UTF-8";
+	reader.cost.SetEncoding(encoding);
 	XMLDocPtr doc;
 	try {
 		doc = XMLUtils::ParseHTMLDocument(FileHandleReaderRead, &reader, encoding);

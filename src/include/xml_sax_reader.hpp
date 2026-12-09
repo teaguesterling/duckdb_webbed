@@ -91,7 +91,12 @@ public:
 	};
 
 private:
+	// The parser gets 64 KiB at a time. The file is read in larger reads, because on S3 or HTTP each read is a request
+	// of its own (httpfs does not buffer). The first read is 1 MiB, so the parse starts soon and a sample that stops
+	// early reads little. Each next read is double the last, up to 8 MiB, which each open stream holds (#285).
 	static constexpr idx_t CHUNK_SIZE = 65536;
+	static constexpr idx_t FIRST_READ_SIZE = idx_t(1) << 20;
+	static constexpr idx_t MAX_READ_SIZE = idx_t(8) << 20;
 
 	void CheckMemory();
 	[[noreturn]] void ThrowParseError();
@@ -102,9 +107,10 @@ private:
 	xmlParserCtxtPtr ctxt = nullptr;
 	State state;
 	XMLParseFailure failure;
-	std::vector<char> buffer;
-	std::string prefix;
-	idx_t prefix_offset = 0;
+	// Bytes read from file that the parser has not taken yet. It starts with the prefix the caller read.
+	std::string unread;
+	idx_t unread_offset = 0;
+	idx_t next_read_size = FIRST_READ_SIZE;
 	bool finished = false;
 };
 
