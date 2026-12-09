@@ -442,6 +442,7 @@ static bool InferFileColumns(FileSystem &fs, const std::string &file_path, const
 			ThrowLibxmlOutOfMemory(file_path);
 		}
 		if (!bind_data.ignore_errors) {
+			failure.input_size = parse_from_handle ? handle->GetFileSize() : content.size();
 			ThrowXMLParseError(file_path, failure);
 		}
 		return false;
@@ -1125,6 +1126,7 @@ static bool ReadObjectsFileContent(ClientContext &context, const XMLReadFunction
 				if (bind_data.ignore_errors) {
 					return false;
 				}
+				failure.input_size = content.size();
 				ThrowXMLParseError(filename, failure);
 			}
 		}
@@ -1323,6 +1325,7 @@ void XMLReaderFunctions::ReadDocumentFunction(ClientContext &context, TableFunct
 						if (is_html) {
 							throw InvalidInputException("Failed to parse file %s", filename);
 						}
+						failure.input_size = parse_from_handle ? file_handle->GetFileSize() : content.size();
 						ThrowXMLParseError(filename, failure);
 					}
 
