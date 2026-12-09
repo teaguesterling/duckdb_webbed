@@ -149,3 +149,18 @@ statement error
 SELECT count(*) FROM read_html_blocks('{TEST_DIR}/slash_links.html');
 ----
 Out of Memory Error: Reading '
+
+# An '=' with no attribute name before it, such as ` ="b"`, is not an id. The estimate must not reuse the name of the
+# attribute before it. Limit is 1.05 times the measured peak, about 54.6 MB (2026-12-09).
+
+statement ok
+SET memory_limit = '1GB';
+
+statement ok
+COPY (SELECT '<p id="a"' || repeat(' ="b"', 300000) || '>') TO '{TEST_DIR}/stale_name.html' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '\x01');
+
+statement ok
+SET memory_limit = '57.4MB';
+
+statement ok
+SELECT count(*) FROM read_html_blocks('{TEST_DIR}/stale_name.html');
