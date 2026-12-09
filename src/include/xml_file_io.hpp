@@ -14,31 +14,53 @@ namespace duckdb {
 // this bound.
 static constexpr idx_t DOM_BYTES_PER_FILE_BYTE = 32;
 
-// What a DOM parsed from HTML peaks at, fit to libxml2's peak on generated markup from long paragraphs to one empty
-// element per three bytes: DOM_MIN_BYTES_PER_FILE_BYTE per byte, plus DOM_BYTES_PER_NODE per open tag or text run,
-// plus DOM_BYTES_PER_ATTRIBUTE per attribute and DOM_BYTES_PER_ATTRIBUTE_VALUE more when it has a value. It
-// overestimates each shape by up to 1.6 times.
+// What a DOM parsed from HTML peaks at: DOM_MIN_BYTES_PER_FILE_BYTE per byte and DOM_BYTES_PER_HIGH_BYTE more for a
+// byte over 0x7F, and DOM_BYTES_PER_CONVERTED_BYTE more again when the input isn't UTF-8, since converting such a byte
+// can take three; DOM_BYTES_PER_NODE per open tag or text run; DOM_BYTES_PER_ATTRIBUTE per attribute;
+// DOM_BYTES_PER_ATTRIBUTE_VALUE and DOM_BYTES_PER_VALUE_BYTE for its value; DOM_BYTES_PER_ID more for an id or name,
+// which libxml2 keeps in a table; and DOM_BYTES_PER_CROWDED_ATTRIBUTE more past DOM_UNCROWDED_ATTRIBUTES in one tag.
+// Fit to libxml2's peak on real HTML files over 200 KB and on generated markup, to stay at least 1.05 times it (#267).
 static constexpr idx_t DOM_MIN_BYTES_PER_FILE_BYTE = 5;
-static constexpr idx_t DOM_BYTES_PER_NODE = 250;
-static constexpr idx_t DOM_BYTES_PER_ATTRIBUTE = 210;
-static constexpr idx_t DOM_BYTES_PER_ATTRIBUTE_VALUE = 190;
+static constexpr idx_t DOM_BYTES_PER_HIGH_BYTE = 4;
+static constexpr idx_t DOM_BYTES_PER_CONVERTED_BYTE = 5;
+static constexpr idx_t DOM_BYTES_PER_NODE = 246;
+static constexpr idx_t DOM_BYTES_PER_ATTRIBUTE = 147;
+static constexpr idx_t DOM_BYTES_PER_ATTRIBUTE_VALUE = 145;
+static constexpr idx_t DOM_BYTES_PER_VALUE_BYTE = 12;
+static constexpr idx_t DOM_BYTES_PER_ID = 162;
+static constexpr idx_t DOM_BYTES_PER_CROWDED_ATTRIBUTE = 68;
+static constexpr idx_t DOM_UNCROWDED_ATTRIBUTES = 8;
 
 //! Estimates the memory an HTML DOM peaks at from the bytes it parses, fed in any number of chunks. A node is '<'
 //! before an ASCII letter, '!' or '?', or '>' before a byte other than '<', counted anywhere. An attribute is a name
-//! inside a tag, where a quoted value can hold '>', and its value is the '=' after it.
+//! inside a tag, where a quoted value can hold '>', and its value is the '=' after it and the bytes that follow.
 class DOMCostCounter {
 public:
+	//! Set when the bytes fed aren't UTF-8, so libxml2 converts them.
+	bool converted = false;
 	void Feed(const char *data, idx_t size);
 	idx_t Estimate() const {
-		return DOM_MIN_BYTES_PER_FILE_BYTE * bytes + DOM_BYTES_PER_NODE * nodes + DOM_BYTES_PER_ATTRIBUTE * attributes +
-		       DOM_BYTES_PER_ATTRIBUTE_VALUE * values;
+		auto per_high_byte = DOM_BYTES_PER_HIGH_BYTE + (converted ? DOM_BYTES_PER_CONVERTED_BYTE : 0);
+		return DOM_MIN_BYTES_PER_FILE_BYTE * bytes + per_high_byte * high_bytes + DOM_BYTES_PER_NODE * nodes +
+		       DOM_BYTES_PER_ATTRIBUTE * attributes + DOM_BYTES_PER_ATTRIBUTE_VALUE * values +
+		       DOM_BYTES_PER_VALUE_BYTE * value_bytes + DOM_BYTES_PER_ID * ids +
+		       DOM_BYTES_PER_CROWDED_ATTRIBUTE * crowded_attributes;
 	}
 
 private:
 	idx_t bytes = 0;
+	idx_t high_bytes = 0;
 	idx_t nodes = 0;
 	idx_t attributes = 0;
 	idx_t values = 0;
+	idx_t value_bytes = 0;
+	idx_t ids = 0;
+	idx_t crowded_attributes = 0;
+	idx_t tag_attributes = 0;
+	// The last attribute name, lower case, cut after 7 bytes so a longer name isn't taken for a short one
+	char name[8] = {};
+	idx_t name_size = 0;
+	bool unquoted = false;
 	char last = '\0';
 	bool in_tag = false;
 	char quote = '\0';

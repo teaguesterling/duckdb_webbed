@@ -1,0 +1,166 @@
+# name: test/sql/read_html_blocks_dom_estimate.test
+# description: read_html_blocks' DOM estimate (#267) reads attribute-dense real markup that fits memory_limit, and stays above libxml2's peak on dense generated markup
+# group: [sql]
+
+require webbed
+
+statement ok
+SET threads = 1;
+
+# A rustdoc-style list of links, three attributes each: 2,066,670 bytes. libxml2 peaks at about 50 MB on it (measured
+# 2026-12-05). The estimate before #267 was 68.8 MB, so a 66 MB memory_limit (32 times the file) refused it.
+statement ok
+COPY (SELECT string_agg('<li><a class="fn" href="#m' || i || '" title="m' || i || '">method m' || i || '</a></li>', '' ORDER BY i) FROM range(30000) t(i)) TO '{TEST_DIR}/doc_links.html' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '\x01');
+
+# COPY ends the file with a line break
+query I
+SELECT size // 1000 FROM read_blob('{TEST_DIR}/doc_links.html');
+----
+2066
+
+statement ok
+SET memory_limit = '66MB';
+
+query II
+SELECT count(*) FILTER (WHERE element_type = 'list_item'), count(*) FILTER (WHERE kind = 'inline') FROM read_html_blocks('{TEST_DIR}/doc_links.html');
+----
+30000	30000
+
+# Dense generated markup is still refused at a memory_limit below libxml2's peak. An estimate under the peak lets a
+# parse use more memory than memory_limit allows.
+
+# 1 MB of '<br>' peaks at about 60 MB
+statement ok
+COPY (SELECT repeat('<br>', 250000)) TO '{TEST_DIR}/br_runs.html' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '\x01');
+
+statement ok
+SET memory_limit = '58MB';
+
+statement error
+SELECT count(*) FROM read_html_blocks('{TEST_DIR}/br_runs.html');
+----
+Out of Memory Error: Reading '
+
+# 1 MB of 'a<b>c</b>' peaks at about 75 MB
+statement ok
+COPY (SELECT repeat('a<b>c</b>', 110000)) TO '{TEST_DIR}/inline_runs.html' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '\x01');
+
+statement ok
+SET memory_limit = '72MB';
+
+statement error
+SELECT count(*) FROM read_html_blocks('{TEST_DIR}/inline_runs.html');
+----
+Out of Memory Error: Reading '
+
+# 150,000 elements with a unique id peak at about 118 MB: libxml2 also keeps each id in a table. The estimate before
+# #267 was 108 MB, under the peak.
+statement ok
+SET memory_limit = '1GB';
+
+statement ok
+COPY (SELECT string_agg('<p id=x' || i || '>', '' ORDER BY i) FROM range(150000) t(i)) TO '{TEST_DIR}/unique_ids.html' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '\x01');
+
+statement ok
+SET memory_limit = '115MB';
+
+statement error
+SELECT count(*) FROM read_html_blocks('{TEST_DIR}/unique_ids.html');
+----
+Out of Memory Error: Reading '
+
+# One element with 50,000 unquoted values peaks at about 19.8 MB. Lower weights alone put the estimate under it.
+statement ok
+SET memory_limit = '1GB';
+
+statement ok
+COPY (SELECT '<p ' || string_agg('b' || i || '=x', ' ' ORDER BY i) || '>z</p>' FROM range(50000) t(i)) TO '{TEST_DIR}/valued_attrs.html' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '\x01');
+
+statement ok
+SET memory_limit = '20MB';
+
+statement error
+SELECT count(*) FROM read_html_blocks('{TEST_DIR}/valued_attrs.html');
+----
+Out of Memory Error: Reading '
+
+# windows-1252 text whose bytes are three bytes each in the DOM's UTF-8: 3,000,000 euro signs (0x80). The estimate
+# must be at least 1.05 times libxml2's peak, so each limit below is 1.05 times the measured peak (2026-12-08).
+
+# As text, the file peaks at about 36.6 MB
+statement ok
+SET memory_limit = '1GB';
+
+statement ok
+COPY (SELECT encode('<meta charset=windows-1252><p>') || unhex(repeat('80', 3000000))) TO '{TEST_DIR}/euro_text.html' (FORMAT blob);
+
+statement ok
+SET memory_limit = '38.4MB';
+
+statement error
+SELECT count(*) FROM read_html_blocks('{TEST_DIR}/euro_text.html');
+----
+Out of Memory Error: Reading '
+
+# As a comment, it peaks at about 35.7 MB
+statement ok
+SET memory_limit = '1GB';
+
+statement ok
+COPY (SELECT encode('<meta charset=windows-1252><!--') || unhex(repeat('80', 3000000)) || encode('-->')) TO '{TEST_DIR}/euro_comment.html' (FORMAT blob);
+
+statement ok
+SET memory_limit = '37.4MB';
+
+statement error
+SELECT count(*) FROM read_html_blocks('{TEST_DIR}/euro_comment.html');
+----
+Out of Memory Error: Reading '
+
+# Attributes separated by '/' instead of a space. libxml2 reads each one, so the estimate must count each one. Each limit
+# is 1.05 times the measured peak (2026-12-08).
+
+# Peaks at about 69.5 MB
+statement ok
+SET memory_limit = '1GB';
+
+statement ok
+COPY (SELECT repeat('<p/a="1"/b="2"/c="3">', 60000)) TO '{TEST_DIR}/slash_values.html' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '\x01');
+
+statement ok
+SET memory_limit = '73MB';
+
+statement error
+SELECT count(*) FROM read_html_blocks('{TEST_DIR}/slash_values.html');
+----
+Out of Memory Error: Reading '
+
+# Peaks at about 86.2 MB
+statement ok
+SET memory_limit = '1GB';
+
+statement ok
+COPY (SELECT repeat('<a/href="x"/class="y"/title="z">t</a>', 60000)) TO '{TEST_DIR}/slash_links.html' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '\x01');
+
+statement ok
+SET memory_limit = '90.5MB';
+
+statement error
+SELECT count(*) FROM read_html_blocks('{TEST_DIR}/slash_links.html');
+----
+Out of Memory Error: Reading '
+
+# An '=' with no attribute name before it, such as ` ="b"`, is not an id. The estimate must not reuse the name of the
+# attribute before it. Limit is 1.05 times the measured peak, about 54.6 MB (2026-12-09).
+
+statement ok
+SET memory_limit = '1GB';
+
+statement ok
+COPY (SELECT '<p id="a"' || repeat(' ="b"', 300000) || '>') TO '{TEST_DIR}/stale_name.html' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '\x01');
+
+statement ok
+SET memory_limit = '57.4MB';
+
+statement ok
+SELECT count(*) FROM read_html_blocks('{TEST_DIR}/stale_name.html');

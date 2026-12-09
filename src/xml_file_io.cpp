@@ -27,6 +27,9 @@ void DOMCostCounter::Feed(const char *data, idx_t size) {
 	for (idx_t i = 0; i < size; i++) {
 		char c = data[i];
 		bool letter = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+		if (static_cast<unsigned char>(c) >= 0x80) {
+			high_bytes++;
+		}
 		// Nodes ignore the tag state, so a quote left open in a script can't hide the elements after it.
 		if ((last == '<' && (letter || c == '!' || c == '?')) || (last == '>' && c != '<')) {
 			nodes++;
@@ -36,31 +39,59 @@ void DOMCostCounter::Feed(const char *data, idx_t size) {
 				if (c == quote) {
 					quote = '\0';
 					after_space = true;
+				} else {
+					value_bytes++;
 				}
 			} else if (c == '>') {
 				in_tag = false;
 			} else if (IsDOMCostSpace(c)) {
 				after_space = true;
+				unquoted = false;
 			} else if (c == '=') {
 				values++;
 				after_equals = true;
 				after_space = false;
+				if (strcmp(name, "id") == 0 || strcmp(name, "name") == 0 || strcmp(name, "xml:id") == 0) {
+					ids++;
+				}
+				// The next '=' needs a fresh name to count as an id
+				name_size = 0;
+				name[0] = '\0';
 			} else if (after_equals) {
 				after_equals = false;
 				after_space = false;
 				if (c == '"' || c == '\'') {
 					quote = c;
+				} else {
+					unquoted = true;
+					value_bytes++;
 				}
 			} else {
 				if (after_space && c != '/') {
 					attributes++;
+					if (++tag_attributes > DOM_UNCROWDED_ATTRIBUTES) {
+						crowded_attributes++;
+					}
+					name_size = 0;
+					unquoted = false;
+				} else if (unquoted) {
+					value_bytes++;
 				}
-				after_space = false;
+				if (!unquoted && name_size < sizeof(name) - 1) {
+					name[name_size++] = letter ? static_cast<char>(c | 0x20) : c;
+					name[name_size] = '\0';
+				}
+				// '/' separates attributes as a space does, except inside an unquoted value
+				after_space = c == '/' && !unquoted;
 			}
 		} else if (last == '<' && letter) {
 			in_tag = true;
 			after_equals = false;
 			after_space = false;
+			unquoted = false;
+			tag_attributes = 0;
+			name_size = 0;
+			name[0] = '\0';
 		}
 		last = c;
 	}
@@ -286,6 +317,7 @@ XMLDocPtr ParseHTMLFile(FileHandle &handle, const DOMReserve &reserve) {
 	FileHandleReader reader(handle);
 	reader.reserve = reserve;
 	std::string encoding = DetectHTMLHandleEncoding(handle, reader.unread);
+	reader.cost.converted = encoding != "UTF-8";
 	XMLDocPtr doc;
 	try {
 		doc = XMLUtils::ParseHTMLDocument(FileHandleReaderRead, &reader, encoding);
