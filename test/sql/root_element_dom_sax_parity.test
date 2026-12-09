@@ -1,0 +1,111 @@
+# name: test/sql/root_element_dom_sax_parity.test
+# description: Issue 323 - root_element means one thing in DOM and in streaming (SAX) reads: the first element, in document order, whose local name equals root_element (a prefix:name form also matches the prefix); its child elements are the records. A name that matches no element raises an error that names it. Each case runs under inference_mode dom and sax and expects the same rows and column count.
+# group: [sql]
+
+require webbed
+
+# Each query prints (rows, columns). A foreach loop's queries do not show in the assertion count.
+
+# Row 1 of the #323 table: default-namespace file. DOM used to find no //volumeSet and fall back to the
+# document root (2 rows, one item[] column); SAX read volumeSet's 3 items.
+foreach mode dom sax
+
+query II
+SELECT (SELECT count(*) FROM read_xml('test/xml/github_issues/aws_ec2_volumes_simple.xml', root_element := 'volumeSet', inference_mode := '{mode}')),
+       (SELECT count(*) FROM (DESCRIBE SELECT * FROM read_xml('test/xml/github_issues/aws_ec2_volumes_simple.xml', root_element := 'volumeSet', inference_mode := '{mode}')));
+----
+3	10
+
+# Row 2: the same file without the namespace
+query II
+SELECT (SELECT count(*) FROM read_xml('test/xml/root_element/nons.xml', root_element := 'volumeSet', inference_mode := '{mode}')),
+       (SELECT count(*) FROM (DESCRIBE SELECT * FROM read_xml('test/xml/root_element/nons.xml', root_element := 'volumeSet', inference_mode := '{mode}')));
+----
+3	1
+
+# Row 4: root_element names the document root
+query II
+SELECT (SELECT count(*) FROM read_xml('test/xml/simple.xml', root_element := 'books', inference_mode := '{mode}')),
+       (SELECT count(*) FROM (DESCRIBE SELECT * FROM read_xml('test/xml/simple.xml', root_element := 'books', inference_mode := '{mode}')));
+----
+2	6
+
+# Row 5
+query II
+SELECT (SELECT count(*) FROM read_xml('test/xml/sax_record_selection.xml', root_element := 'items', inference_mode := '{mode}')),
+       (SELECT count(*) FROM (DESCRIBE SELECT * FROM read_xml('test/xml/sax_record_selection.xml', root_element := 'items', inference_mode := '{mode}')));
+----
+2	1
+
+# Row 6: two matches, one inside the other; the first in document order wins
+query II
+SELECT (SELECT count(*) FROM read_xml('test/xml/root_element/nested.xml', root_element := 'list', inference_mode := '{mode}')),
+       (SELECT count(*) FROM (DESCRIBE SELECT * FROM read_xml('test/xml/root_element/nested.xml', root_element := 'list', inference_mode := '{mode}')));
+----
+2	1
+
+# Row 7: a repeated element; only the first is read
+query II
+SELECT (SELECT count(*) FROM read_xml('test/xml/root_element/repeated.xml', root_element := 'grp', inference_mode := '{mode}')),
+       (SELECT count(*) FROM (DESCRIBE SELECT * FROM read_xml('test/xml/root_element/repeated.xml', root_element := 'grp', inference_mode := '{mode}')));
+----
+2	1
+
+# Row 8
+query II
+SELECT (SELECT count(*) FROM read_xml('test/xml/type_inference/employees.xml', root_element := 'employees', inference_mode := '{mode}')),
+       (SELECT count(*) FROM (DESCRIBE SELECT * FROM read_xml('test/xml/type_inference/employees.xml', root_element := 'employees', inference_mode := '{mode}')));
+----
+3	8
+
+# Row 9: names are case sensitive (Set is not set)
+query II
+SELECT (SELECT count(*) FROM read_xml('test/xml/root_element/case.xml', root_element := 'set', inference_mode := '{mode}')),
+       (SELECT count(*) FROM (DESCRIBE SELECT * FROM read_xml('test/xml/root_element/case.xml', root_element := 'set', inference_mode := '{mode}')));
+----
+2	1
+
+# Row 10: prefix:name matches the prefix and the local name, in both paths
+query II
+SELECT (SELECT count(*) FROM read_xml('test/xml/root_element/prefixed.xml', root_element := 'x:set', inference_mode := '{mode}')),
+       (SELECT count(*) FROM (DESCRIBE SELECT * FROM read_xml('test/xml/root_element/prefixed.xml', root_element := 'x:set', inference_mode := '{mode}')));
+----
+2	1
+
+# Row 11: a bare local name matches an element in any namespace, in both paths
+query II
+SELECT (SELECT count(*) FROM read_xml('test/xml/root_element/prefixed.xml', root_element := 'set', inference_mode := '{mode}')),
+       (SELECT count(*) FROM (DESCRIBE SELECT * FROM read_xml('test/xml/root_element/prefixed.xml', root_element := 'set', inference_mode := '{mode}')));
+----
+2	1
+
+# Row 14: record_element wins over root_element
+query I
+SELECT count(*) FROM read_xml('test/xml/github_issues/aws_ec2_volumes_simple.xml', root_element := 'volumeSet', record_element := 'item', inference_mode := '{mode}');
+----
+3
+
+# Rows 3 and 12: an element that is not there is an error that names it, not a silent fallback and not 0 rows
+statement error
+SELECT * FROM read_xml('test/xml/simple.xml', root_element := 'root', inference_mode := '{mode}');
+----
+root_element 'root' matched no element
+
+statement error
+SELECT * FROM read_xml('test/xml/github_issues/aws_ec2_volumes_simple.xml', root_element := 'nonexistent', inference_mode := '{mode}');
+----
+root_element 'nonexistent' matched no element
+
+# A prefix that is not the element's prefix does not match
+statement error
+SELECT * FROM read_xml('test/xml/root_element/prefixed.xml', root_element := 'y:set', inference_mode := '{mode}');
+----
+root_element 'y:set' matched no element
+
+endloop
+
+# Row 13: the default mode picks SAX above maximum_file_size and gives the same rows
+query I
+SELECT count(*) FROM read_xml('test/xml/github_issues/aws_ec2_volumes_simple.xml', root_element := 'volumeSet', maximum_file_size := 100);
+----
+3

@@ -146,13 +146,14 @@ true
 # PART 6: root_element vs record_element Clarification
 # ============================================================================
 
-# Test 6.1: root_element affects schema inference (column naming), not extraction
-# Both should return the same row count
+# Test 6.1: root_element names the element whose children are the records (issue 323). The file has a
+# default namespace; volumeSet holds 3 items. (This test once expected 2, the rows of the document root,
+# because DOM found no //volumeSet in the namespace and fell back to the root.)
 query I
 SELECT count(*) FROM read_xml('test/xml/github_issues/aws_ec2_volumes_simple.xml',
                               root_element := 'volumeSet');
 ----
-2
+3
 
 # Test 6.2: record_element controls which elements become rows
 query I
