@@ -167,3 +167,15 @@ query I
 SELECT count(*) FROM read_html('{TEST_DIR}/i330_none.html', record_element := 'table', allow_empty := true);
 ----
 0
+
+# Records in a file past the schema sample read whole into the placeholder column, not as NULL
+query I
+SELECT count(*) FROM read_xml(['{TEST_DIR}/i330_none_a.object', '{TEST_DIR}/i330_mixed_a.object'], record_element := 'CustomObject/fields', sample_files := 1, allow_empty := true) WHERE xml IS NOT NULL;
+----
+2
+
+query I
+SELECT xml_extract_text(xml, '//name')[1] AS n FROM read_xml(['{TEST_DIR}/i330_none_a.object', '{TEST_DIR}/i330_mixed_a.object'], record_element := 'CustomObject/fields', sample_files := 1, allow_empty := true) ORDER BY n;
+----
+f1
+f2

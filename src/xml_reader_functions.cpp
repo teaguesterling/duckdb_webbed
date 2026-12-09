@@ -712,6 +712,10 @@ static void MergeFileInferences(const std::vector<FileInferenceResult> &file_res
 				result.column_datetime_formats[i] = (fmt_it != union_formats.end()) ? fmt_it->second : "";
 			}
 			RenameCaseDuplicateNames(names);
+		} else if (!schema_options.record_element.empty()) {
+			// No sampled file matched (allow_empty): a file past the sample may. Each of its records reads whole.
+			BindOpaqueRecordColumn(result, mode, return_types, names);
+			result.schema_options.max_depth = 1;
 		} else {
 			// Fallback to simple schema if no columns were inferred
 			BindFallbackColumn(mode, return_types, names);
@@ -966,6 +970,8 @@ unique_ptr<FunctionData> XMLReaderFunctions::ReadDocumentBind(ClientContext &con
 			result->column_types = expected.column_types;
 			result->column_datetime_formats = expected.column_datetime_formats;
 			result->inferred_schema = expected.inferred_schema;
+			// The opaque fallback lowers max_depth so each record reads whole
+			result->schema_options.max_depth = expected.schema_options.max_depth;
 		} else {
 			// COPY gives the target table's columns
 			result->has_explicit_schema = true;
