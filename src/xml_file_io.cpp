@@ -54,6 +54,9 @@ void DOMCostCounter::Feed(const char *data, idx_t size) {
 				if (strcmp(name, "id") == 0 || strcmp(name, "name") == 0 || strcmp(name, "xml:id") == 0) {
 					ids++;
 				}
+				// The next '=' needs a fresh name to count as an id
+				name_size = 0;
+				name[0] = '\0';
 			} else if (after_equals) {
 				after_equals = false;
 				after_space = false;
