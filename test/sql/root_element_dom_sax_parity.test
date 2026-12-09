@@ -53,8 +53,8 @@ SELECT (SELECT count(*) FROM read_xml('test/xml/root_element/repeated.xml', root
 
 # Row 8
 query II
-SELECT (SELECT count(*) FROM read_xml('test/xml/type_inference/employees.xml', root_element := 'employees', inference_mode := '{mode}')),
-       (SELECT count(*) FROM (DESCRIBE SELECT * FROM read_xml('test/xml/type_inference/employees.xml', root_element := 'employees', inference_mode := '{mode}')));
+SELECT (SELECT count(*) FROM read_xml('test/data/employees.xml', root_element := 'employees', inference_mode := '{mode}')),
+       (SELECT count(*) FROM (DESCRIBE SELECT * FROM read_xml('test/data/employees.xml', root_element := 'employees', inference_mode := '{mode}')));
 ----
 3	8
 
