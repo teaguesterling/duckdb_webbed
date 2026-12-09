@@ -102,6 +102,18 @@ SELECT * FROM read_xml('test/xml/root_element/prefixed.xml', root_element := 'y:
 ----
 root_element 'y:set' matched no element
 
+# A multi-file read where one file lacks the element fails the read, and the error names that file
+statement error
+SELECT * FROM read_xml(['test/xml/root_element/nons.xml', 'test/xml/simple.xml'], root_element := 'volumeSet', inference_mode := '{mode}');
+----
+test/xml/simple.xml
+
+# ignore_errors still skips the file that lacks the element
+query I
+SELECT count(*) FROM read_xml(['test/xml/root_element/nons.xml', 'test/xml/simple.xml'], root_element := 'volumeSet', inference_mode := '{mode}', ignore_errors := true);
+----
+3
+
 endloop
 
 # Row 13: the default mode picks SAX above maximum_file_size and gives the same rows
