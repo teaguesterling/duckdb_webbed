@@ -38,9 +38,14 @@ class DOMCostCounter {
 public:
 	//! Set when the bytes fed aren't UTF-8, so libxml2 converts them.
 	bool converted = false;
+	//! Names the encoding of the bytes fed, as DetectHTMLHandleEncoding does. UTF-16 is read by its 16-bit units, so
+	//! a tag in it counts as one in ASCII, and every byte of a 7-bit stateful encoding (ISO-2022) counts as a high
+	//! byte, since libxml2 converts each to UTF-8 bytes over 0x7F. UTF-8 is checked for bytes that can't be UTF-8,
+	//! which libxml2 converts too.
+	void SetEncoding(const std::string &name);
 	void Feed(const char *data, idx_t size);
 	idx_t Estimate() const {
-		auto per_high_byte = DOM_BYTES_PER_HIGH_BYTE + (converted ? DOM_BYTES_PER_CONVERTED_BYTE : 0);
+		auto per_high_byte = DOM_BYTES_PER_HIGH_BYTE + (converted || invalid_utf8 ? DOM_BYTES_PER_CONVERTED_BYTE : 0);
 		return DOM_MIN_BYTES_PER_FILE_BYTE * bytes + per_high_byte * high_bytes + DOM_BYTES_PER_NODE * nodes +
 		       DOM_BYTES_PER_ATTRIBUTE * attributes + DOM_BYTES_PER_ATTRIBUTE_VALUE * values +
 		       DOM_BYTES_PER_VALUE_BYTE * value_bytes + DOM_BYTES_PER_ID * ids +
@@ -48,6 +53,8 @@ public:
 	}
 
 private:
+	//! Counts the bytes as one stream of 8-bit characters. `bytes` is counted by Feed.
+	void FeedBytes(const char *data, idx_t size);
 	idx_t bytes = 0;
 	idx_t high_bytes = 0;
 	idx_t nodes = 0;
@@ -66,6 +73,14 @@ private:
 	char quote = '\0';
 	bool after_equals = false;
 	bool after_space = false;
+	// 0 for UTF-8 and other 8-bit encodings, else the byte order of UTF-16, as 1 for little and 2 for big endian
+	int utf16 = 0;
+	bool has_half = false;
+	unsigned char half = 0;
+	bool all_high = false;
+	bool check_utf8 = false;
+	bool invalid_utf8 = false;
+	int continuation = 0;
 };
 
 //! How many DOMs of a `file_size`-byte file fit in memory_limit at once, at `bytes_per_file_byte`. 0 when not one
