@@ -361,7 +361,7 @@ bool XMLRecordStream::ParseChunk() {
 	finished = terminate;
 	if (finished && !state.root_element.empty() && state.root_depth == 0 && state.record_tag.empty() &&
 	    !state.use_record_path && !state.root_is_record) {
-		throw InvalidInputException("root_element '%s' matched no element in the document.", state.root_element);
+		throw InvalidInputException("root_element '%s' matched no element in \"%s\".", state.root_element, filename);
 	}
 	return !finished;
 }

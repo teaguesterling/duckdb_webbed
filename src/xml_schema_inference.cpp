@@ -232,6 +232,11 @@ static xmlNodePtr FindRootElement(xmlNodePtr doc_root, const std::string &root_e
 	                 ? FindRootElementNode(doc_root, root_element, "")
 	                 : FindRootElementNode(doc_root, root_element.substr(colon + 1), root_element.substr(0, colon));
 	if (!found) {
+		// A parse from a file keeps its path as the document URL, so a multi-file read can name the file
+		const char *url = doc_root->doc ? reinterpret_cast<const char *>(doc_root->doc->URL) : nullptr;
+		if (url && *url) {
+			throw InvalidInputException("root_element '%s' matched no element in \"%s\".", root_element, url);
+		}
 		throw InvalidInputException("root_element '%s' matched no element in the document.", root_element);
 	}
 	return found;
