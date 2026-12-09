@@ -200,7 +200,7 @@ read_xml: record_element 'item' matched no element in the 2 files read for schem
 statement error
 SELECT * FROM read_xml(['{TEST_DIR}/i292s2_mix_c.xml', '{TEST_DIR}/i292s2_mix_a.xml'], record_element := 'item', sample_files := 1);
 ----
-read_xml: record_element 'item' matched no element in "{TEST_DIR}/i292s2_mix_c.xml", whose root element is <other>. To read a file that may have no records, pass the columns parameter.
+read_xml: record_element 'item' matched no element in "{TEST_DIR}/i292s2_mix_c.xml", whose root element is <other>. To read a file that may have no records, pass allow_empty := true or the columns parameter.
 
 # -----------------------------------------------------------------------------
 # Globs that match nothing: an error even under ignore_errors; allow_empty := true is the way back

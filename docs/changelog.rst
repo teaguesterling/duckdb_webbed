@@ -22,6 +22,13 @@ Output change in the HTML block reader.
 - A ``paragraph`` that a block follows no longer ends with a space: ``<p>para <ul>...`` gives
   ``para`` (#325).
 
+- ``read_xml`` and ``read_html`` with ``allow_empty := true`` read a ``record_element`` that matches
+  no element in any file read for schema inference as no rows (#330). The read binds one ``xml XML``
+  column (``html HTML`` in ``read_html``), plus the ``filename`` column when it's set. When
+  some files match, inference runs on them as before. Without the flag, the read still raises
+  (#290), and the error now names ``allow_empty := true`` next to ``columns``. A malformed file
+  still raises with or without the flag.
+
 Error and memory-limit changes. No query results change.
 
 - A parse error from ``read_xml`` or ``read_xml_objects`` adds ``The file has N bytes.``, so a

@@ -40,7 +40,7 @@ Read XML files with automatic schema inference.
      - Types of the hive columns, as in ``read_json``
    * - ``allow_empty``
      - BOOLEAN
-     - Return no rows for a pattern that matches no file, instead of an error (default: false)
+     - Return no rows for a pattern that matches no file, or for a ``record_element`` that matches no element in any file read for schema inference, instead of an error (default: false). A read with no matching element binds one ``xml XML`` column (``html HTML`` in ``read_html``), plus the ``filename`` column when set. When some files match, the schema comes from them as without the flag
    * - ``sample_files``
      - BIGINT
      - How many files schema inference reads, from the first (default: 8). ``-1`` reads every file. Other values below 1 are an error

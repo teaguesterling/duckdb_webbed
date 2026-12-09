@@ -64,7 +64,9 @@ through ``local-name()``, as in ``'//*[local-name()="item"][@status="active"]'``
 A read whose ``record_element`` matches no element in any file read for schema inference raises an
 error naming the file's root element, rather than returning an empty table. ``read_xml``,
 ``read_html``, ``parse_xml`` and ``parse_html`` all raise it. Pass ``columns`` to read a file or
-document that may have no records, such as an empty feed, as no rows.
+document that may have no records, such as an empty feed, as no rows. ``read_xml`` and ``read_html`` also
+take ``allow_empty := true``, which keeps inference for the files that match and binds one opaque
+``xml`` (or ``html``) column with no rows when none do.
 
 .. note::
 

@@ -47,7 +47,7 @@ Schema Inference Parameters
    * - ``record_element``
      - VARCHAR
      - NULL
-     - Which elements become table rows: a tag name, a path of element names, or an XPath expression. A tag name or a path of element names (``root/item``, ``/root/item``, ``//parent/item``) matches each step by local name, in any namespace, and a relative path starts at the document as in XPath. If not specified, immediate children of root become rows. When it matches no element in any file read for schema inference, the read raises an error that names the root element. Pass ``columns`` to read a file that may have no records as no rows.
+     - Which elements become table rows: a tag name, a path of element names, or an XPath expression. A tag name or a path of element names (``root/item``, ``/root/item``, ``//parent/item``) matches each step by local name, in any namespace, and a relative path starts at the document as in XPath. If not specified, immediate children of root become rows. When it matches no element in any file read for schema inference, the read raises an error that names the root element. To read a file that may have no records as no rows, pass ``allow_empty := true``, which binds one opaque ``xml`` column when no file read for inference matches, or ``columns``.
    * - ``root_element``
      - VARCHAR
      - NULL
