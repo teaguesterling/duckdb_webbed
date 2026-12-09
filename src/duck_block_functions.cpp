@@ -1056,31 +1056,34 @@ static bool IsAtBlockBoundary(xmlNodePtr node, bool forward) {
 
 // Drop the trailing space of a <p>'s last text (#319). The parser closes a <p> at a block child, so that text is the
 // paragraph's own, not a loose run. Goes down through inline wrappers and past comments, but not into
-// whitespace-preserving elements. A text node that was only the space is removed.
+// whitespace-preserving elements. A text node that was only the space is removed, and the check repeats.
 static void TrimParagraphTrailingSpace(xmlNodePtr p) {
-	xmlNodePtr last = p;
-	while (last->children && !XMLUtils::IsWhitespacePreservingElement(last->name)) {
-		xmlNodePtr c = last->last;
-		while (c && c->type == XML_COMMENT_NODE) {
-			c = c->prev;
+	while (true) {
+		xmlNodePtr last = p;
+		while (last->children && !XMLUtils::IsWhitespacePreservingElement(last->name)) {
+			xmlNodePtr c = last->last;
+			while (c && c->type == XML_COMMENT_NODE) {
+				c = c->prev;
+			}
+			if (!c) {
+				return;
+			}
+			last = c;
 		}
-		if (!c) {
+		if (last->type != XML_TEXT_NODE || !last->content) {
 			return;
 		}
-		last = c;
-	}
-	if (last->type != XML_TEXT_NODE || !last->content) {
-		return;
-	}
-	auto len = strlen(reinterpret_cast<char *>(last->content));
-	if (len == 0 || last->content[len - 1] != ' ') {
-		return;
-	}
-	if (len == 1) {
+		auto len = strlen(reinterpret_cast<char *>(last->content));
+		if (len == 0 || last->content[len - 1] != ' ') {
+			return;
+		}
+		if (len > 1) {
+			last->content[len - 1] = '\0';
+			return;
+		}
+		// Only the space: remove the node, then the text before it may end in a space too.
 		xmlUnlinkNode(last);
 		xmlFreeNode(last);
-	} else {
-		last->content[len - 1] = '\0';
 	}
 }
 
