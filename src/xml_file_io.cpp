@@ -216,13 +216,20 @@ static std::string DetectHTMLHandleEncoding(FileHandle &handle, std::string &pre
 	return sniffer.Encoding();
 }
 
+// libxml2 asks for a few KB per call. On S3 or HTTP each handle read is a request of its own, because httpfs does not
+// buffer. So the parse reads the handle in large reads: the first is 1 MiB, so the parse starts soon, and each next
+// read is double the last, up to 32 MiB (#285).
+static constexpr idx_t HANDLE_FIRST_READ_SIZE = idx_t(1) << 20;
+static constexpr idx_t HANDLE_MAX_READ_SIZE = idx_t(32) << 20;
+
 struct FileHandleReader {
 	explicit FileHandleReader(FileHandle &handle) : handle(handle) {
 	}
 	FileHandle &handle;
-	// Bytes read from the handle before the parse began, which it reads first.
-	std::string prefix;
-	idx_t prefix_offset = 0;
+	// Bytes read from the handle that the parse has not taken yet. It starts with the bytes the encoding sniff read.
+	std::string unread;
+	idx_t unread_offset = 0;
+	idx_t next_read_size = HANDLE_FIRST_READ_SIZE;
 	std::exception_ptr error;
 	// Set when the parse reserves its DOM's estimated memory as it reads.
 	DOMReserve reserve;
@@ -244,21 +251,21 @@ struct FileHandleReader {
 static int FileHandleReaderRead(void *context, char *buffer, int len) {
 	auto &reader = *static_cast<FileHandleReader *>(context);
 	try {
-		if (reader.prefix_offset < reader.prefix.size()) {
-			auto take = MinValue<idx_t>(UnsafeNumericCast<idx_t>(len), reader.prefix.size() - reader.prefix_offset);
-			memcpy(buffer, reader.prefix.data() + reader.prefix_offset, take);
-			reader.prefix_offset += take;
-			if (reader.prefix_offset == reader.prefix.size()) {
-				std::string().swap(reader.prefix);
-				reader.prefix_offset = 0;
+		if (reader.unread_offset == reader.unread.size()) {
+			auto read_size = reader.next_read_size;
+			reader.next_read_size = MinValue<idx_t>(read_size * 2, HANDLE_MAX_READ_SIZE);
+			reader.unread.resize(read_size);
+			auto got = reader.handle.Read(&reader.unread[0], read_size);
+			if (got < 0) {
+				throw IOException("Could not read from file \"%s\"", reader.handle.path);
 			}
-			return reader.Delivered(buffer, take);
+			reader.unread.resize(UnsafeNumericCast<idx_t>(got));
+			reader.unread_offset = 0;
 		}
-		auto got = reader.handle.Read(buffer, UnsafeNumericCast<idx_t>(len));
-		if (got < 0) {
-			throw IOException("Could not read from file \"%s\"", reader.handle.path);
-		}
-		return reader.Delivered(buffer, UnsafeNumericCast<idx_t>(got));
+		auto take = MinValue<idx_t>(UnsafeNumericCast<idx_t>(len), reader.unread.size() - reader.unread_offset);
+		memcpy(buffer, reader.unread.data() + reader.unread_offset, take);
+		reader.unread_offset += take;
+		return reader.Delivered(buffer, take);
 	} catch (...) {
 		reader.error = std::current_exception();
 		return -1;
@@ -267,7 +274,7 @@ static int FileHandleReaderRead(void *context, char *buffer, int len) {
 
 XMLDocRAII ParseXMLFile(FileHandle &handle, bool is_html, XMLParseFailure *failure) {
 	FileHandleReader reader(handle);
-	std::string html_encoding = is_html ? DetectHTMLHandleEncoding(handle, reader.prefix) : "UTF-8";
+	std::string html_encoding = is_html ? DetectHTMLHandleEncoding(handle, reader.unread) : "UTF-8";
 	XMLDocRAII doc(FileHandleReaderRead, &reader, is_html, html_encoding, failure, handle.path.c_str());
 	if (reader.error) {
 		std::rethrow_exception(reader.error);
@@ -278,7 +285,7 @@ XMLDocRAII ParseXMLFile(FileHandle &handle, bool is_html, XMLParseFailure *failu
 XMLDocPtr ParseHTMLFile(FileHandle &handle, const DOMReserve &reserve) {
 	FileHandleReader reader(handle);
 	reader.reserve = reserve;
-	std::string encoding = DetectHTMLHandleEncoding(handle, reader.prefix);
+	std::string encoding = DetectHTMLHandleEncoding(handle, reader.unread);
 	XMLDocPtr doc;
 	try {
 		doc = XMLUtils::ParseHTMLDocument(FileHandleReaderRead, &reader, encoding);
