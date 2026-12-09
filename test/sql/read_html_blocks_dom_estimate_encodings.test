@@ -1,0 +1,82 @@
+# name: test/sql/read_html_blocks_dom_estimate_encodings.test
+# description: read_html_blocks' DOM estimate (#324) stays above libxml2's peak for UTF-16, ISO-2022-JP and UTF-8 with invalid bytes
+# group: [sql]
+
+require webbed
+
+statement ok
+SET threads = 1;
+
+# The estimate counts tags and attributes in the bytes it reads. Before #324 it read UTF-16 bytes raw and saw no tag, and
+# it saw no high byte in ISO-2022-JP, which is 7-bit, nor a conversion in a file declared UTF-8 whose bytes are not.
+# Each file below peaked above its memory_limit (measured 2026-12-09), so each is refused. Estimate over peak before
+# #324 was 0.49, 0.59, 0.81, 0.78 and 0.75.
+
+# 100,000 elements with a unique id, UTF-16LE with a BOM: peaks at about 76 MB
+statement ok
+COPY (SELECT '\xff\xfe'::BLOB || regexp_replace(string_agg('<p id=x' || i || '>', '' ORDER BY i), '(.)', '\1' || chr(0), 'g')::BLOB FROM range(100000) t(i)) TO '{TEST_DIR}/u16_ids.html' (FORMAT BLOB);
+
+statement ok
+SET memory_limit = '70MB';
+
+statement error
+SELECT count(*) FROM read_html_blocks('{TEST_DIR}/u16_ids.html');
+----
+Out of Memory Error: Reading '
+
+# 50,000 links with three attributes each, UTF-16LE with a BOM: peaks at about 73 MB
+statement ok
+COPY (SELECT '\xff\xfe'::BLOB || regexp_replace(repeat('<a href="x" class="y" title="z">t</a>', 50000), '(.)', '\1' || chr(0), 'g')::BLOB) TO '{TEST_DIR}/u16_links.html' (FORMAT BLOB);
+
+statement ok
+SET memory_limit = '66MB';
+
+statement error
+SELECT count(*) FROM read_html_blocks('{TEST_DIR}/u16_links.html');
+----
+Out of Memory Error: Reading '
+
+# 1,500,000 kana, UTF-16LE with a BOM: 3,000,008 bytes peak at about 18.6 MB
+statement ok
+COPY (SELECT '\xff\xfe\x3c\x00\x70\x00\x3e\x00'::BLOB || repeat('\x42\x30'::BLOB, 1500000)) TO '{TEST_DIR}/u16_kana.html' (FORMAT BLOB);
+
+statement ok
+SET memory_limit = '17MB';
+
+statement error
+SELECT count(*) FROM read_html_blocks('{TEST_DIR}/u16_kana.html');
+----
+Out of Memory Error: Reading '
+
+# 1,500,000 kanji, ISO-2022-JP: 3,000,035 bytes peak at about 19.3 MB
+statement ok
+COPY (SELECT '<meta charset=iso-2022-jp><p>\x1b$B'::BLOB || repeat('\x34\x41'::BLOB, 1500000) || '\x1b(B'::BLOB) TO '{TEST_DIR}/iso2022jp.html' (FORMAT BLOB);
+
+statement error
+SELECT count(*) FROM read_html_blocks('{TEST_DIR}/iso2022jp.html');
+----
+Out of Memory Error: Reading '
+
+# 3,000,000 bytes 0x80, which are not UTF-8, in a file declared UTF-8: peaks at about 35.9 MB
+statement ok
+COPY (SELECT '<meta charset=utf-8><p>'::BLOB || repeat('\x80'::BLOB, 3000000)) TO '{TEST_DIR}/utf8_invalid.html' (FORMAT BLOB);
+
+statement ok
+SET memory_limit = '33MB';
+
+statement error
+SELECT count(*) FROM read_html_blocks('{TEST_DIR}/utf8_invalid.html');
+----
+Out of Memory Error: Reading '
+
+# The same text as valid UTF-8 is still read at a limit above its estimate (2.2 times its peak of 18 MB)
+statement ok
+COPY (SELECT '<meta charset=utf-8><p>' || repeat('漢字', 750000)) TO '{TEST_DIR}/utf8_cjk.html' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '\x01');
+
+statement ok
+SET memory_limit = '64MB';
+
+query I
+SELECT count(*) FROM read_html_blocks('{TEST_DIR}/utf8_cjk.html');
+----
+1
