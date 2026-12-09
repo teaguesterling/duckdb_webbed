@@ -261,7 +261,7 @@ static void StreamReference(void *ctx, const xmlChar *name) {
 XMLRecordStream::XMLRecordStream(std::unique_ptr<FileHandle> file_p, const std::string &filename_p,
                                  const XMLSchemaOptions &options, idx_t max_records, bool keep_records,
                                  std::string prefix_p)
-    : filename(filename_p), file(std::move(file_p)), buffer(CHUNK_SIZE), prefix(std::move(prefix_p)) {
+    : filename(filename_p), file(std::move(file_p)), unread(std::move(prefix_p)) {
 	std::string tag = options.record_element;
 	if (tag.size() >= 2 && tag[0] == '/' && tag[1] == '/') {
 		tag = tag.substr(2);
@@ -321,34 +321,46 @@ bool XMLRecordStream::ParseChunk() {
 	if (finished) {
 		return false;
 	}
-	const char *data = buffer.data();
-	idx_t bytes_read;
-	if (prefix_offset < prefix.size()) {
-		data = prefix.data() + prefix_offset;
-		bytes_read = MinValue<idx_t>(prefix.size() - prefix_offset, CHUNK_SIZE);
-		prefix_offset += bytes_read;
-	} else {
-		bytes_read = NumericCast<idx_t>(file->Read(buffer.data(), CHUNK_SIZE));
+	if (unread_offset == unread.size()) {
+		auto read_size = next_read_size;
+		next_read_size = MinValue<idx_t>(read_size * 2, MAX_READ_SIZE);
+		// A non-seekable input's prefix can be larger than the largest read. Free it once the parser has it.
+		if (unread.capacity() > MAX_READ_SIZE) {
+			std::string().swap(unread);
+		}
+		// Reserve the largest read once, so the buffer does not move as reads grow. Its pages fill only as reads do.
+		unread.clear();
+		unread.reserve(MAX_READ_SIZE);
+		unread.resize(read_size);
+		auto got = file->Read(&unread[0], read_size);
+		if (got < 0) {
+			throw IOException("Could not read from file \"%s\"", filename);
+		}
+		unread.resize(UnsafeNumericCast<idx_t>(got));
+		unread_offset = 0;
 	}
+	const char *data = unread.data() + unread_offset;
+	idx_t bytes_read = MinValue<idx_t>(unread.size() - unread_offset, CHUNK_SIZE);
+	unread_offset += bytes_read;
 	bool terminate = bytes_read == 0;
 	int result = xmlParseChunk(ctxt, terminate ? nullptr : data, static_cast<int>(bytes_read), terminate);
 	state.fed_bytes += bytes_read;
-	if (!prefix.empty() && prefix_offset == prefix.size()) {
-		std::string().swap(prefix);
-		prefix_offset = 0;
-	}
 	auto consumed = xmlByteConsumed(ctxt);
 	state.consumed_bytes = consumed > 0 ? MinValue<idx_t>(NumericCast<idx_t>(consumed), state.fed_bytes) : 0;
 	CheckMemory();
 	// Reaching max_records stops the parse mid-document, which libxml2 reports as an error.
 	if (state.stopped) {
 		finished = true;
+		std::string().swap(unread);
 		return false;
 	}
 	if (result != 0) {
 		ThrowParseError();
 	}
 	finished = terminate;
+	if (finished) {
+		std::string().swap(unread);
+	}
 	return !finished;
 }
 

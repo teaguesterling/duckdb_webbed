@@ -1,0 +1,34 @@
+# name: test/sql/github_issue_285_stream_read_size.test
+# description: A large file read by the streaming reader is read in large reads, not 64 KiB at a time (#285)
+# group: [sql]
+
+require webbed
+
+# Over 16 MiB, so read_xml reads it with the streaming reader.
+statement ok
+COPY (SELECT '<root>' || repeat('<item><n>1</n></item>', 1000000) || '</root>') TO '__TEST_DIR__/stream_read_size.xml' (HEADER false, QUOTE '', DELIMITER '\x01');
+
+query I
+SELECT size > 16777216 FROM read_blob('__TEST_DIR__/stream_read_size.xml');
+----
+true
+
+statement ok
+CALL enable_logging('FileSystem', storage := 'memory');
+
+query I
+SELECT count(*) FROM read_xml('__TEST_DIR__/stream_read_size.xml', columns := {'n': 'INTEGER'});
+----
+1000000
+
+# This counts handle reads on a local file. On S3 or HTTP each handle read is one GET, because httpfs does not buffer.
+# The stream parses 64 KiB at a time, but it reads 1 MiB first and doubles each read, up to 8 MiB. So this 21 MB file
+# takes about 6 reads, where it took about 320 before.
+query I
+SELECT count(*) < 30 FROM duckdb_logs
+WHERE type = 'FileSystem' AND message LIKE '%"op":"READ"%' AND message LIKE '%stream_read_size.xml%';
+----
+true
+
+statement ok
+CALL disable_logging();
