@@ -22,12 +22,14 @@ Output change in the HTML block reader.
 - A ``paragraph`` that a block follows no longer ends with a space: ``<p>para <ul>...`` gives
   ``para`` (#325).
 
-- ``read_xml`` and ``read_html`` with ``allow_empty := true`` read a ``record_element`` that matches
-  no element in any file read for schema inference as no rows (#330). The read binds one ``xml XML``
-  column (``html HTML`` in ``read_html``), plus the ``filename`` column when it's set. When
-  some files match, inference runs on them as before. Without the flag, the read still raises
-  (#290), and the error now names ``allow_empty := true`` next to ``columns``. A malformed file
-  still raises with or without the flag.
+Output change in ``read_xml`` and ``read_html`` (#330, design).
+
+- With ``allow_empty := true``, a ``record_element`` that matches no element in any file read for
+  schema inference reads as no rows. It used to raise. The read binds one ``xml XML`` column
+  (``html HTML`` in ``read_html``), plus the ``filename`` column when it's set. When some files
+  match, inference runs on them as before. To get the error back, leave ``allow_empty`` unset.
+  The error (#290) now names ``allow_empty := true`` next to ``columns``. A malformed file still
+  raises with or without the flag.
 
 Error and memory-limit changes. No query results change.
 
