@@ -88,6 +88,24 @@ SELECT count(*) FROM read_html_blocks('{TEST_DIR}/utf8_surrogate.html');
 ----
 Out of Memory Error: Reading '
 
+# The same holds for 4-byte sequences: 750,000 times F0 80 80 80 (overlong) and F4 90 80 80 (over U+10FFFF), declared
+# UTF-8. Each peaks at about 33 MB (measured 2026-12-09), and the old check read each at 33 MB.
+statement ok
+COPY (SELECT '<meta charset=utf-8><p>'::BLOB || repeat('\xf0\x80\x80\x80'::BLOB, 750000)) TO '{TEST_DIR}/utf8_overlong4.html' (FORMAT BLOB);
+
+statement error
+SELECT count(*) FROM read_html_blocks('{TEST_DIR}/utf8_overlong4.html');
+----
+Out of Memory Error: Reading '
+
+statement ok
+COPY (SELECT '<meta charset=utf-8><p>'::BLOB || repeat('\xf4\x90\x80\x80'::BLOB, 750000)) TO '{TEST_DIR}/utf8_over_10ffff.html' (FORMAT BLOB);
+
+statement error
+SELECT count(*) FROM read_html_blocks('{TEST_DIR}/utf8_over_10ffff.html');
+----
+Out of Memory Error: Reading '
+
 # The same text as valid UTF-8 is still read at a limit above its estimate (2.2 times its peak of 18 MB)
 statement ok
 COPY (SELECT '<meta charset=utf-8><p>' || repeat('漢字', 750000)) TO '{TEST_DIR}/utf8_cjk.html' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '\x01');
