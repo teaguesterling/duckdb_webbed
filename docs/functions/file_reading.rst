@@ -332,7 +332,7 @@ Parse XML string with automatic schema inference.
      - XPath or tag name for elements that become rows
    * - ``root_element``
      - VARCHAR
-     - The first element, in document order, whose local name is this value (``prefix:name`` also matches the prefix); its child elements are the rows. DOM and streaming reads agree. A name that matches no element raises an error that names the file.
+     - The first element, in document order, whose local name is this value (``prefix:name`` also matches the prefix); its child elements are the rows. DOM and streaming reads agree. A name that matches no element raises an error that says the name matched no element in the document.
    * - ``force_list``
      - VARCHAR[]
      - Element names or paths that should always be LIST type (see :ref:`force-list-paths`)
