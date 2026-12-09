@@ -1054,6 +1054,36 @@ static bool IsAtBlockBoundary(xmlNodePtr node, bool forward) {
 	}
 }
 
+// Drop the trailing space of a <p>'s last text (#319). The parser closes a <p> at a block child, so that text is the
+// paragraph's own, not a loose run. Goes down through inline wrappers and past comments, but not into
+// whitespace-preserving elements. A text node that was only the space is removed.
+static void TrimParagraphTrailingSpace(xmlNodePtr p) {
+	xmlNodePtr last = p;
+	while (last->children && !XMLUtils::IsWhitespacePreservingElement(last->name)) {
+		xmlNodePtr c = last->last;
+		while (c && c->type == XML_COMMENT_NODE) {
+			c = c->prev;
+		}
+		if (!c) {
+			return;
+		}
+		last = c;
+	}
+	if (last->type != XML_TEXT_NODE || !last->content) {
+		return;
+	}
+	auto len = strlen(reinterpret_cast<char *>(last->content));
+	if (len == 0 || last->content[len - 1] != ' ') {
+		return;
+	}
+	if (len == 1) {
+		xmlUnlinkNode(last);
+		xmlFreeNode(last);
+	} else {
+		last->content[len - 1] = '\0';
+	}
+}
+
 // Emit a container block, then recurse into its children one level deeper.
 static void EmitContainerAndRecurse(xmlNodePtr node, const std::string &block_type, int32_t level, int32_t &order,
                                     DuckBlockSink &blocks, OrderedAttrs &attrs, const CaptureSpec &spec);
@@ -1204,6 +1234,9 @@ static void WalkBlockNode(xmlNodePtr node, int32_t level, int32_t &order, DuckBl
 
 		// --- Paragraph ---------------------------------------------------
 		if (tag == "p") {
+			if (IsAtBlockBoundary(child, true)) {
+				TrimParagraphTrailingSpace(child);
+			}
 			if (HasElementChildren(child)) {
 				blocks.Append(DuckBlockTypes::CreateBlock(DuckBlockTypes::TYPE_PARAGRAPH, "", Value::INTEGER(level),
 				                                          DuckBlockTypes::ENCODING_TEXT, attrs, order++));
