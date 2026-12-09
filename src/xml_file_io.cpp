@@ -216,9 +216,11 @@ static std::string DetectHTMLHandleEncoding(FileHandle &handle, std::string &pre
 	return sniffer.Encoding();
 }
 
-// libxml2 asks for a few KB per call. On S3 or HTTP each handle read is a request of its own, so the parse reads the
-// handle this many bytes at a time (#285).
-static constexpr idx_t HANDLE_READ_SIZE = idx_t(1) << 20;
+// libxml2 asks for a few KB per call. On S3 or HTTP each handle read is a request of its own, because httpfs does not
+// buffer. So the parse reads the handle in large reads: the first is 1 MiB, so the parse starts soon, and each next
+// read is double the last, up to 32 MiB (#285).
+static constexpr idx_t HANDLE_FIRST_READ_SIZE = idx_t(1) << 20;
+static constexpr idx_t HANDLE_MAX_READ_SIZE = idx_t(32) << 20;
 
 struct FileHandleReader {
 	explicit FileHandleReader(FileHandle &handle) : handle(handle) {
@@ -227,6 +229,7 @@ struct FileHandleReader {
 	// Bytes read from the handle that the parse has not taken yet. It starts with the bytes the encoding sniff read.
 	std::string unread;
 	idx_t unread_offset = 0;
+	idx_t next_read_size = HANDLE_FIRST_READ_SIZE;
 	std::exception_ptr error;
 	// Set when the parse reserves its DOM's estimated memory as it reads.
 	DOMReserve reserve;
@@ -249,8 +252,10 @@ static int FileHandleReaderRead(void *context, char *buffer, int len) {
 	auto &reader = *static_cast<FileHandleReader *>(context);
 	try {
 		if (reader.unread_offset == reader.unread.size()) {
-			reader.unread.resize(HANDLE_READ_SIZE);
-			auto got = reader.handle.Read(&reader.unread[0], HANDLE_READ_SIZE);
+			auto read_size = reader.next_read_size;
+			reader.next_read_size = MinValue<idx_t>(read_size * 2, HANDLE_MAX_READ_SIZE);
+			reader.unread.resize(read_size);
+			auto got = reader.handle.Read(&reader.unread[0], read_size);
 			if (got < 0) {
 				throw IOException("Could not read from file \"%s\"", reader.handle.path);
 			}
