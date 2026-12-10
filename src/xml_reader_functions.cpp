@@ -429,7 +429,7 @@ static bool InferFileColumns(FileSystem &fs, const std::string &file_path, const
 	}
 
 	if (mode != ParseMode::XML) {
-		inferred_columns = XMLSchemaInference::InferSchemaForMerge(content, schema_options, &report);
+		inferred_columns = XMLSchemaInference::InferSchemaForMerge(content, schema_options, &report, file_path.c_str());
 		return true;
 	}
 	// One parse serves both the validity check (CheckXML parses identically) and inference,

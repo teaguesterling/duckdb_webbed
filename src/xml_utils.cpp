@@ -384,10 +384,18 @@ XMLDocRAII::XMLDocRAII(const std::string &xml_str, XMLParseFailure *failure, con
 	xpath_ctx = NewDocumentXPathContext(doc);
 }
 
+// The HTML parse is given no URL, so set it afterwards: errors name the file from it, as for XML.
+static void SetDocumentURL(xmlDocPtr doc, const char *url) {
+	if (doc && url && !doc->URL) {
+		doc->URL = xmlStrdup(BAD_CAST url);
+	}
+}
+
 XMLDocRAII::XMLDocRAII(const std::string &content, bool is_html, HTMLInputEncoding html_input, XMLParseFailure *failure,
                        const char *url) {
 	if (is_html) {
 		doc = XMLUtils::ParseHTMLDocument(content.data(), content.size(), html_input).release();
+		SetDocumentURL(doc, url);
 		xpath_ctx = NewDocumentXPathContext(doc);
 		return;
 	}
@@ -647,6 +655,7 @@ void XMLDocRAII::Parse(xmlInputReadCallback read, void *context, bool is_html, c
 
 	if (is_html) {
 		doc = XMLUtils::ParseHTMLDocument(read, context, html_encoding).release();
+		SetDocumentURL(doc, url);
 	} else {
 		// Parse as XML with error message suppression (thread-safe, per-operation config)
 		// Do NOT use RECOVER flag to maintain strict XML parsing behavior
