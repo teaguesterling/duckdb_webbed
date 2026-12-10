@@ -66,3 +66,15 @@ query I
 SELECT count(*) FROM empty_result;
 ----
 0
+
+# Test 8: a root_element that matches nothing names the file, as in read_xml
+statement error
+SELECT * FROM read_html('test/html/simple.html', root_element:='nonexistent-element');
+----
+root_element 'nonexistent-element' matched no element in "test/html/simple.html".
+
+# With columns the bind reads no file, so the scan raises the same error
+statement error
+SELECT * FROM read_html('test/html/simple.html', root_element:='nonexistent-element', columns := {'value': 'VARCHAR'});
+----
+root_element 'nonexistent-element' matched no element in "test/html/simple.html".
