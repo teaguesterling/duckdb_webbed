@@ -317,6 +317,9 @@ XMLRecordStream::XMLRecordStream(std::unique_ptr<FileHandle> file_p, const std::
 }
 
 XMLRecordStream::~XMLRecordStream() {
+	if (prefetched.valid()) {
+		prefetched.wait();
+	}
 	ReleaseRecords();
 	if (ctxt) {
 		if (ctxt->myDoc) {
@@ -327,11 +330,36 @@ XMLRecordStream::~XMLRecordStream() {
 	}
 }
 
+void XMLRecordStream::StartPrefetch() {
+	auto read_size = next_read_size;
+	next_read_size = MinValue<idx_t>(read_size * 2, MAX_READ_SIZE);
+	if (prefetch_buffer.capacity() > MAX_READ_SIZE) {
+		std::string().swap(prefetch_buffer);
+	}
+	prefetch_buffer.clear();
+	prefetch_buffer.reserve(MAX_READ_SIZE);
+	prefetch_buffer.resize(read_size);
+	auto handle = file.get();
+	auto dest = &prefetch_buffer[0];
+	prefetched = std::async(std::launch::async, [handle, dest, read_size]() { return handle->Read(dest, read_size); });
+}
+
 bool XMLRecordStream::ParseChunk() {
 	if (finished) {
 		return false;
 	}
-	if (unread_offset == unread.size()) {
+	if (unread_offset == unread.size() && prefetched.valid()) {
+		auto got = prefetched.get();
+		if (got < 0) {
+			throw IOException("Could not read from file \"%s\"", filename);
+		}
+		std::swap(unread, prefetch_buffer);
+		unread.resize(UnsafeNumericCast<idx_t>(got));
+		unread_offset = 0;
+		if (got > 0) {
+			StartPrefetch();
+		}
+	} else if (unread_offset == unread.size()) {
 		auto read_size = next_read_size;
 		next_read_size = MinValue<idx_t>(read_size * 2, MAX_READ_SIZE);
 		// A non-seekable input's prefix can be larger than the largest read. Free it once the parser has it.
@@ -348,6 +376,9 @@ bool XMLRecordStream::ParseChunk() {
 		}
 		unread.resize(UnsafeNumericCast<idx_t>(got));
 		unread_offset = 0;
+		if (prefetch && got > 0) {
+			StartPrefetch();
+		}
 	}
 	const char *data = unread.data() + unread_offset;
 	idx_t bytes_read = MinValue<idx_t>(unread.size() - unread_offset, CHUNK_SIZE);
@@ -489,6 +520,7 @@ std::vector<XMLColumnInfo> SAXStreamReader::InferSchemaFullPass(FileSystem &fs, 
                                                                 RecordMatchReport *report) {
 	XMLShapeAccumulator accumulator(options);
 	XMLRecordStream stream(OpenXMLFile(fs, filename, options.compression), filename, options);
+	stream.PrefetchReads();
 	bool more = true;
 	while (more) {
 		more = stream.ParseChunk();
