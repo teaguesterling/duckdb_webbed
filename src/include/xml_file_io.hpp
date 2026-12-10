@@ -40,8 +40,8 @@ public:
 	bool converted = false;
 	//! Names the encoding of the bytes fed, as DetectHTMLHandleEncoding does. UTF-16 is read by its 16-bit units, so
 	//! a tag in it counts as one in ASCII, and every byte of a 7-bit stateful encoding (ISO-2022) counts as a high
-	//! byte, since libxml2 converts each to UTF-8 bytes over 0x7F. UTF-8 is checked for bytes that can't be UTF-8,
-	//! which libxml2 converts too.
+	//! byte, since libxml2 converts each to UTF-8 bytes over 0x7F. UTF-8 is checked for byte sequences that aren't
+	//! well-formed UTF-8, overlong forms and surrogates included, which libxml2 converts too.
 	void SetEncoding(const std::string &name);
 	void Feed(const char *data, idx_t size);
 	idx_t Estimate() const {
@@ -81,6 +81,9 @@ private:
 	bool check_utf8 = false;
 	bool invalid_utf8 = false;
 	int continuation = 0;
+	// The range of the next continuation byte. Only the first one after some lead bytes is narrower than 80 to BF.
+	unsigned char next_low = 0x80;
+	unsigned char next_high = 0xBF;
 };
 
 //! How many DOMs of a `file_size`-byte file fit in memory_limit at once, at `bytes_per_file_byte`. 0 when not one

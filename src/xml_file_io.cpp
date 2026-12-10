@@ -72,10 +72,13 @@ void DOMCostCounter::FeedBytes(const char *data, idx_t size) {
 			high_bytes++;
 		}
 		if (check_utf8 && !invalid_utf8) {
-			// Lead and continuation bytes only; overlong forms and surrogates are not checked
+			// The well-formed byte sequences of Unicode's table 3-7. The lead byte limits the first continuation byte,
+			// which rules out overlong forms, encoded surrogates and code points over U+10FFFF (#328).
 			if (continuation > 0) {
-				if ((byte & 0xC0) == 0x80) {
+				if (byte >= next_low && byte <= next_high) {
 					continuation--;
+					next_low = 0x80;
+					next_high = 0xBF;
 				} else {
 					invalid_utf8 = true;
 				}
@@ -84,6 +87,8 @@ void DOMCostCounter::FeedBytes(const char *data, idx_t size) {
 					invalid_utf8 = true;
 				} else {
 					continuation = byte < 0xE0 ? 1 : byte < 0xF0 ? 2 : 3;
+					next_low = byte == 0xE0 ? 0xA0 : byte == 0xF0 ? 0x90 : 0x80;
+					next_high = byte == 0xED ? 0x9F : byte == 0xF4 ? 0x8F : 0xBF;
 				}
 			}
 		}

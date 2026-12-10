@@ -1,5 +1,5 @@
 # name: test/sql/read_html_blocks_dom_estimate_encodings.test
-# description: read_html_blocks' DOM estimate (#324) stays above libxml2's peak for UTF-16, ISO-2022-JP and UTF-8 with invalid bytes
+# description: read_html_blocks' DOM estimate (#324, #328) stays above libxml2's peak for UTF-16, ISO-2022-JP and UTF-8 with invalid bytes
 # group: [sql]
 
 require webbed
@@ -66,6 +66,43 @@ SET memory_limit = '33MB';
 
 statement error
 SELECT count(*) FROM read_html_blocks('{TEST_DIR}/utf8_invalid.html');
+----
+Out of Memory Error: Reading '
+
+# Overlong forms and encoded surrogates are not UTF-8 either (#328). A check of lead and continuation bytes alone took
+# them for UTF-8, and estimated each file at 0.77 of its peak. 1,000,000 times E0 80 80 (overlong) and ED A0 80 (a
+# surrogate), declared UTF-8: each peaks at about 34 MB (measured 2026-12-09), like the 0x80 file above.
+statement ok
+COPY (SELECT '<meta charset=utf-8><p>'::BLOB || repeat('\xe0\x80\x80'::BLOB, 1000000)) TO '{TEST_DIR}/utf8_overlong.html' (FORMAT BLOB);
+
+statement error
+SELECT count(*) FROM read_html_blocks('{TEST_DIR}/utf8_overlong.html');
+----
+Out of Memory Error: Reading '
+
+statement ok
+COPY (SELECT '<meta charset=utf-8><p>'::BLOB || repeat('\xed\xa0\x80'::BLOB, 1000000)) TO '{TEST_DIR}/utf8_surrogate.html' (FORMAT BLOB);
+
+statement error
+SELECT count(*) FROM read_html_blocks('{TEST_DIR}/utf8_surrogate.html');
+----
+Out of Memory Error: Reading '
+
+# The same holds for 4-byte sequences: 750,000 times F0 80 80 80 (overlong) and F4 90 80 80 (over U+10FFFF), declared
+# UTF-8. Each peaks at about 33 MB (measured 2026-12-09), and the old check read each at 33 MB.
+statement ok
+COPY (SELECT '<meta charset=utf-8><p>'::BLOB || repeat('\xf0\x80\x80\x80'::BLOB, 750000)) TO '{TEST_DIR}/utf8_overlong4.html' (FORMAT BLOB);
+
+statement error
+SELECT count(*) FROM read_html_blocks('{TEST_DIR}/utf8_overlong4.html');
+----
+Out of Memory Error: Reading '
+
+statement ok
+COPY (SELECT '<meta charset=utf-8><p>'::BLOB || repeat('\xf4\x90\x80\x80'::BLOB, 750000)) TO '{TEST_DIR}/utf8_over_10ffff.html' (FORMAT BLOB);
+
+statement error
+SELECT count(*) FROM read_html_blocks('{TEST_DIR}/utf8_over_10ffff.html');
 ----
 Out of Memory Error: Reading '
 
