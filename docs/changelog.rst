@@ -9,6 +9,11 @@ v2.17.1 was not released. Its changes are in this release, under *Other changes*
 Output changes
 ~~~~~~~~~~~~~~
 
+This release has three design changes: #327, #331 and #316. The release policy allows two. The
+third, #316, keeps a run of text whole across ``<script>`` and ``<style>``, as a browser shows it.
+No reference covers that, and Pandoc splits the run there. The maintainer chose to ship it in this
+release rather than make the output match Pandoc.
+
 Design: ``root_element`` in ``read_xml`` and ``read_html`` (#327, fixes #323). It now means the
 same in DOM and streaming reads: the first element, in document order, whose local name equals
 the value (``prefix:name`` also matches the prefix), and its child elements are the rows. There is
