@@ -1,12 +1,23 @@
 Changelog
 =========
 
-Unreleased
-----------
+v2.18.0 (Current)
+-----------------
 
-Output change in ``root_element`` (#323). It now means the same in DOM and streaming reads: the
-first element, in document order, whose local name equals the value (``prefix:name`` also matches
-the prefix), and its child elements are the rows.
+v2.17.1 was not released. Its changes are in this release, under *Other changes*.
+
+Output changes
+~~~~~~~~~~~~~~
+
+This release has three design changes: #327, #331 and #316. The release policy allows two. The
+third, #316, keeps a run of text whole across ``<script>`` and ``<style>``, as a browser shows it.
+No reference covers that, and Pandoc splits the run there. The maintainer chose to ship it in this
+release rather than make the output match Pandoc.
+
+Design: ``root_element`` in ``read_xml`` and ``read_html`` (#327, fixes #323). It now means the
+same in DOM and streaming reads: the first element, in document order, whose local name equals
+the value (``prefix:name`` also matches the prefix), and its child elements are the rows. There is
+no way to get the old output back.
 
 - A document with a default namespace now returns the named element's children in DOM reads. DOM
   used to find no match and read the children of the document root.
@@ -14,15 +25,7 @@ the prefix), and its child elements are the rows.
   used to read the root's children (DOM) or return no rows (streaming). With ``ignore_errors := true``
   the file is skipped.
 
-Output change in the HTML block reader.
-
-- A ``plain`` block no longer starts or ends with a space next to a block boundary: ``'outer '``
-  is now ``'outer'``. A comment, ``<script>``, ``<style>``, ``<noscript>``, ``<template>`` or
-  ``<svg>`` no longer splits a run of text into several ``plain`` blocks (#316).
-- A ``paragraph`` that a block follows no longer ends with a space: ``<p>para <ul>...`` gives
-  ``para`` (#325).
-
-Output change in ``read_xml`` and ``read_html`` (#330, design).
+Design: ``allow_empty`` in ``read_xml`` and ``read_html`` (#331, fixes #330).
 
 - With ``allow_empty := true``, a ``record_element`` that matches no element in any file read for
   schema inference reads as no rows. It used to raise. The read binds one ``xml XML`` column
@@ -31,11 +34,30 @@ Output change in ``read_xml`` and ``read_html`` (#330, design).
   The error (#290) now names ``allow_empty := true`` next to ``columns``. A malformed file still
   raises with or without the flag.
 
+Design: spacing in ``plain`` blocks in the HTML block reader (#316, fixes #314). There is no way
+to get the old output back.
+
+- A ``plain`` block no longer starts or ends with a space next to a block boundary: ``'outer '``
+  is now ``'outer'``. This matches the ``nested_list`` case of the duck_blocks conformance corpus.
+- A comment no longer splits a run of text into several ``plain`` blocks. This matches Pandoc and
+  the ``nested_list_comment`` case of the corpus.
+- A ``<script>``, ``<style>``, ``<noscript>``, ``<template>`` or ``<svg>`` no longer splits a run
+  of text either. No reference covers this part, and Pandoc splits the run at ``<script>`` and
+  ``<style>``, so the change is ``design``.
+
+Parity: a ``paragraph`` that a block follows no longer ends with a space (#325, fixes #319):
+``<p>para <ul>...`` gives ``para``. This matches Pandoc and the ``paragraph_before_list`` case of
+the duck_blocks conformance corpus.
+
+Fixes
+~~~~~
+
 Error and memory-limit changes. No query results change.
 
 - A parse error from ``read_xml`` or ``read_xml_objects`` adds ``The file has N bytes.``, so a
   file that was cut short shows its size (#329). Under ``errors_as_json`` the key is
   ``input_size``. A streamed read of input that cannot seek gives no size.
+- A ``read_html`` error names the file (#333).
 - ``read_html_blocks`` estimates the memory a file needs with new weights, so a given
   ``memory_limit`` accepts some files it refused and refuses others it read (#320).
 - ``read_html_blocks`` no longer underestimates UTF-16, ISO-2022 or invalid UTF-8 input, so it
@@ -44,18 +66,17 @@ Error and memory-limit changes. No query results change.
 Performance. No query results change.
 
 - Parsing a large file from S3 or HTTP makes far fewer requests: a 20 MB file went from 10,003
-  to 41 in a test (#321).
+  to 41 in a test (#321, #285).
 - A streamed read makes fewer requests too: a 20 MB file went from 331 to 8 in a test. Each
   open stream holds up to 8 MiB more memory (#322).
 
-v2.17.1 (Current)
------------------
-
-No output change in this release.
+Other changes
+~~~~~~~~~~~~~
 
 - The ``duck_blocks`` vocabulary follows spec 1.6 (#312). The change is additive.
 - webbed builds against DuckDB main (#311, #313).
-- The conformance tests use ``duck_block_utils`` v4.3.0.
+- The conformance tests use ``duck_block_utils`` v4.3.0 (#315).
+- Tests pin the error for a file cut inside a start tag (#317).
 
 v2.17.0
 -------
