@@ -115,11 +115,11 @@ std::vector<XMLColumnInfo> XMLSchemaInference::InferSchema(const std::string &xm
 
 std::vector<XMLColumnInfo> XMLSchemaInference::InferSchemaForMerge(const std::string &xml_content,
                                                                    const XMLSchemaOptions &options,
-                                                                   RecordMatchReport *report) {
+                                                                   RecordMatchReport *report, const char *url) {
 	// Parse document using appropriate parser based on opaque type name
 	// HTML mode uses libxml2's HTML parser which handles malformed content better
 	bool is_html = (options.opaque_type_name == "HTML");
-	XMLDocRAII doc(xml_content, is_html, options.html_input);
+	XMLDocRAII doc(xml_content, is_html, options.html_input, nullptr, url);
 	return InferSchemaFromDocument(doc, options, report);
 }
 

@@ -14,6 +14,31 @@ the prefix), and its child elements are the rows.
   used to read the root's children (DOM) or return no rows (streaming). With ``ignore_errors := true``
   the file is skipped.
 
+Output change in the HTML block reader.
+
+- A ``plain`` block no longer starts or ends with a space next to a block boundary: ``'outer '``
+  is now ``'outer'``. A comment, ``<script>``, ``<style>``, ``<noscript>``, ``<template>`` or
+  ``<svg>`` no longer splits a run of text into several ``plain`` blocks (#316).
+- A ``paragraph`` that a block follows no longer ends with a space: ``<p>para <ul>...`` gives
+  ``para`` (#325).
+
+Error and memory-limit changes. No query results change.
+
+- A parse error from ``read_xml`` or ``read_xml_objects`` adds ``The file has N bytes.``, so a
+  file that was cut short shows its size (#329). Under ``errors_as_json`` the key is
+  ``input_size``. A streamed read of input that cannot seek gives no size.
+- ``read_html_blocks`` estimates the memory a file needs with new weights, so a given
+  ``memory_limit`` accepts some files it refused and refuses others it read (#320).
+- ``read_html_blocks`` no longer underestimates UTF-16, ISO-2022 or invalid UTF-8 input, so it
+  can refuse such a file at a ``memory_limit`` where it used to read it (#326, #332).
+
+Performance. No query results change.
+
+- Parsing a large file from S3 or HTTP makes far fewer requests: a 20 MB file went from 10,003
+  to 41 in a test (#321).
+- A streamed read makes fewer requests too: a 20 MB file went from 331 to 8 in a test. Each
+  open stream holds up to 8 MiB more memory (#322).
+
 v2.17.1 (Current)
 -----------------
 
@@ -124,9 +149,9 @@ Output change in ``read_xml``, ``read_html``, ``parse_xml`` and ``parse_html``.
   mismatch read as a file without records. For a file that may have no records, such as an empty
   feed, pass ``columns``, which skips inference and reads the file as no rows. ``read_xml`` and
   ``read_html`` also take ``inference_mode := 'none'``, which reads no file at bind and returns no
-  rows. When inference read only some of the files, the error also names ``sample_files := -1``
-  and ``union_by_name``, which read every file. ``ignore_errors := true`` still returns the opaque
-  ``xml`` or ``html`` column with no rows.
+  rows. When inference read only some of the files, pass ``sample_files := -1`` or
+  ``union_by_name := true`` to read every file; the error does not name these parameters.
+  ``ignore_errors := true`` still returns the opaque ``xml`` or ``html`` column with no rows.
 
 Fixes
 

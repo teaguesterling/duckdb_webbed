@@ -329,7 +329,8 @@ public:
 	// types through ResolveUnknownTypes before using them. report as in InferSchemaFromDocument.
 	static std::vector<XMLColumnInfo> InferSchemaForMerge(const std::string &xml_content,
 	                                                      const XMLSchemaOptions &options,
-	                                                      RecordMatchReport *report = nullptr);
+	                                                      RecordMatchReport *report = nullptr,
+	                                                      const char *url = nullptr);
 	// InferSchemaForMerge over an already parsed document, for callers that parsed it to check validity.
 	// report, when given, learns whether record_element matched and what the root element is
 	static std::vector<XMLColumnInfo> InferSchemaFromDocument(XMLDocRAII &doc, const XMLSchemaOptions &options,
