@@ -375,7 +375,8 @@ Choosing the Inference Pass
 ``inference_mode`` sets how bind-time inference reads each file.
 
 * ``'auto'`` (the default) uses DOM inference for a file under ``maximum_file_size``, and streams
-  the first ``sample_size`` records of a larger file (see the next section). The scan streams a
+  the first ``sample_size`` records of a larger file (see the next section). A file over 16 MiB that
+  fits the limit and can seek infers in one streamed pass, as under ``'sax'``. The scan streams a
   file over ``maximum_file_size`` or over 16 MiB, as under ``'sax'``, and reads the rest as a tree.
 * ``'dom'`` parses the whole file into a tree and infers from every record. A file over
   ``maximum_file_size`` raises the size error instead of streaming a sample.

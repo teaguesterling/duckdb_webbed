@@ -39,6 +39,11 @@ Performance in ``read_xml`` (#285).
   takes 1.1s instead of 1.9s and reads 70 MB instead of 139 MB. With a ``LIMIT``, a malformed file
   over 16 MiB whose error comes after its first parse chunk can now return rows where it raised.
   ``inference_mode := 'dom'`` keeps the DOM scan.
+- Under ``inference_mode := 'auto'``, bind infers such a file in one streamed pass, as
+  ``inference_mode := 'sax'`` does, instead of parsing it into a tree. It infers the same columns
+  and types. The same query takes 0.8s instead of 1.1s, and its peak memory falls from about
+  1.0 GB to 70 MB. A document nested deeper than 256 elements now binds where it raised.
+  ``inference_mode := 'dom'`` keeps DOM inference.
 
 Error and memory-limit changes. No query results change.
 

@@ -413,6 +413,12 @@ static bool InferFileColumns(FileSystem &fs, const std::string &file_path, const
 	string content;
 	bool fits = parse_from_handle ? handle->GetFileSize() <= bind_data.max_file_size
 	                              : ReadXMLFile(*handle, bind_data.max_file_size, content);
+	// A file large enough to parse from its handle infers in one streamed pass, which finds the columns and types
+	// DOM inference would without building the tree
+	if (fits && parse_from_handle && schema_options.streaming && streamable && inference_mode == "auto") {
+		inferred_columns = SAXStreamReader::InferSchemaFullPass(fs, file_path, schema_options, &report);
+		return true;
+	}
 	if (!fits) {
 		string().swap(content);
 		// inference_mode := 'dom' asks for DOM inference, so it takes no sampled stream
