@@ -6,6 +6,7 @@
 #include "duckdb/common/string_util.hpp"
 #include <libxml/SAX2.h>
 #include <cctype>
+#include <system_error>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -341,7 +342,14 @@ void XMLRecordStream::StartPrefetch() {
 	prefetch_buffer.resize(read_size);
 	auto handle = file.get();
 	auto dest = &prefetch_buffer[0];
-	prefetched = std::async(std::launch::async, [handle, dest, read_size]() { return handle->Read(dest, read_size); });
+	try {
+		prefetched =
+		    std::async(std::launch::async, [handle, dest, read_size]() { return handle->Read(dest, read_size); });
+	} catch (const std::system_error &) {
+		// No thread to read on: read synchronously from here on
+		prefetch = false;
+		next_read_size = read_size;
+	}
 }
 
 bool XMLRecordStream::ParseChunk() {

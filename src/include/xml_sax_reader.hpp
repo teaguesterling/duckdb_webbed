@@ -31,7 +31,9 @@ public:
 	// Read the next part of the file while the parser works on the current one. Only for a stream read to its end:
 	// a stream that stops early would wait on, and download, a read it never parses.
 	void PrefetchReads() {
+#if !defined(DUCKDB_NO_THREADS) && (!defined(__EMSCRIPTEN__) || defined(__EMSCRIPTEN_PTHREADS__))
 		prefetch = true;
+#endif
 	}
 
 	const std::vector<xmlNodePtr> &Records() const {

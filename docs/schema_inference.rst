@@ -377,7 +377,8 @@ Choosing the Inference Pass
 * ``'auto'`` (the default) uses DOM inference for a file under ``maximum_file_size``, and streams
   the first ``sample_size`` records of a larger file (see the next section). A file over 16 MiB that
   fits the limit and can seek infers in one streamed pass, as under ``'sax'``. The scan streams a
-  file over ``maximum_file_size`` or over 16 MiB, as under ``'sax'``, and reads the rest as a tree.
+  file over ``maximum_file_size``, and a file over 16 MiB that can seek, as under ``'sax'``, and reads
+  the rest as a tree.
 * ``'dom'`` parses the whole file into a tree and infers from every record. A file over
   ``maximum_file_size`` raises the size error instead of streaming a sample.
 * ``'sax'`` streams the file, one parse chunk at a time, and keeps only what inference needs per field:
@@ -396,11 +397,13 @@ Choosing the Inference Pass
   ``record_element`` that matches nothing gives no rows, because no file is read to check it. To
   get typed columns without inference, pass ``columns``.
 
-Two differences between ``'dom'`` and ``'sax'`` are known. The streamed parse lifts libxml2's limit of
+Three differences between ``'dom'`` and ``'sax'`` are known. The streamed parse lifts libxml2's limit of
 256 nested elements and the DOM parse does not, so a document nested deeper reads under
 ``'sax'`` and raises a parse error under ``'dom'``. The streamed scan also returns rows as records
 complete, so with a ``LIMIT``, a malformed file whose error comes after its first parse chunk can
-return rows under ``'sax'``, or under ``'auto'`` for a file over 16 MiB, where ``'dom'`` raises.
+return rows under ``'sax'``, or under ``'auto'`` for a file over 16 MiB, where ``'dom'`` raises. A
+streamed record may span at most a quarter of ``memory_limit`` (see ``streaming`` in
+:doc:`parameters`), so a record larger than that raises under ``'sax'`` and reads under ``'dom'``.
 
 .. code-block:: sql
 
