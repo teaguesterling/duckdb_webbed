@@ -1,6 +1,19 @@
 Changelog
 =========
 
+Unreleased
+----------
+
+Output change in ``root_element`` (#323). It now means the same in DOM and streaming reads: the
+first element, in document order, whose local name equals the value (``prefix:name`` also matches
+the prefix), and its child elements are the rows.
+
+- A document with a default namespace now returns the named element's children in DOM reads. DOM
+  used to find no match and read the children of the document root.
+- A name that matches no element raises ``root_element 'X' matched no element in "<file>".`` It
+  used to read the root's children (DOM) or return no rows (streaming). With ``ignore_errors := true``
+  the file is skipped.
+
 v2.17.1 (Current)
 -----------------
 

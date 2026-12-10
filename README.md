@@ -726,7 +726,7 @@ read_xml('pattern',
 - **`maximum_file_size`**: Maximum file size in bytes for DOM parsing (default: 16MB). Files above this threshold use SAX streaming when `streaming=true` (default), or are rejected when `streaming=false`.
 - **`filename`**: Add a `filename` column to output with source file path
 - **`columns`**: Pre-specify expected column names for better performance
-- **`root_element`**: Specify the XML root element for schema inference
+- **`root_element`**: The first element, in document order, whose local name is this value (`prefix:name` also matches the prefix); its child elements are the rows. DOM and streaming reads agree. A name that matches no element raises an error that names the file
 - **`record_element`**: XPath expression or tag name identifying which elements become table rows (e.g., `'item'` or `'//item'`)
 - **`force_list`**: Element names or paths that should always be inferred as LIST type, even if they appear only once. A bare name (`'tag'`) or `'//tag'` matches the element at any depth, including inside STRUCTs. A path such as `'sections/columns/items'` matches only that chain of child elements under the record element, and `'//columns/items'` matches the chain at any depth
 - **`auto_detect`**: Accepted for compatibility with DuckDB's other readers, and ignored: inference runs unless `columns` is given. To skip inference, use `inference_mode := 'none'`. `auto_detect := true` with `inference_mode := 'none'` raises a Binder Error

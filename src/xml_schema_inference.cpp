@@ -208,6 +208,40 @@ std::vector<XMLColumnInfo> XMLSchemaInference::InferSchemaFromDocument(XMLDocRAI
 	return columns;
 }
 
+// The first element in document order whose local name is root_element (issue #323); "prefix:name" also needs
+// that prefix. Streaming matches the same way (xml_sax_reader.cpp). Raises when nothing matches.
+static xmlNodePtr FindRootElementNode(xmlNodePtr node, const std::string &local, const std::string &prefix) {
+	if (xmlStrEqual(node->name, reinterpret_cast<const xmlChar *>(local.c_str())) &&
+	    (prefix.empty() ||
+	     (node->ns && node->ns->prefix && prefix == reinterpret_cast<const char *>(node->ns->prefix)))) {
+		return node;
+	}
+	for (xmlNodePtr child = node->children; child; child = child->next) {
+		if (child->type == XML_ELEMENT_NODE) {
+			if (auto found = FindRootElementNode(child, local, prefix)) {
+				return found;
+			}
+		}
+	}
+	return nullptr;
+}
+
+static xmlNodePtr FindRootElement(xmlNodePtr doc_root, const std::string &root_element) {
+	auto colon = root_element.find(':');
+	auto found = colon == std::string::npos
+	                 ? FindRootElementNode(doc_root, root_element, "")
+	                 : FindRootElementNode(doc_root, root_element.substr(colon + 1), root_element.substr(0, colon));
+	if (!found) {
+		// A parse from a file keeps its path as the document URL, so a multi-file read can name the file
+		const char *url = doc_root->doc ? reinterpret_cast<const char *>(doc_root->doc->URL) : nullptr;
+		if (url && *url) {
+			throw InvalidInputException("root_element '%s' matched no element in \"%s\".", root_element, url);
+		}
+		throw InvalidInputException("root_element '%s' matched no element in the document.", root_element);
+	}
+	return found;
+}
+
 // Phase 1: Identify Record Elements
 static void CollectElementsByLocalName(xmlNodePtr node, const xmlChar *name, std::vector<xmlNodePtr> &out) {
 	if (xmlStrEqual(node->name, name)) {
@@ -349,14 +383,7 @@ std::vector<xmlNodePtr> XMLSchemaInference::IdentifyRecordElements(XMLDocRAII &d
 	}
 	// If a specific root element is specified, find it
 	else if (!options.root_element.empty()) {
-		std::string xpath = "//" + options.root_element;
-		xmlXPathObjectPtr xpath_obj = EvalXPathChecked(doc.xpath_ctx, xpath);
-
-		if (xpath_obj && xpath_obj->nodesetval && xpath_obj->nodesetval->nodeNr > 0) {
-			root = xpath_obj->nodesetval->nodeTab[0];
-		}
-		if (xpath_obj)
-			xmlXPathFreeObject(xpath_obj);
+		root = FindRootElement(root, options.root_element);
 
 		// Collect immediate children of the specified root
 		for (xmlNodePtr child = root->children; child; child = child->next) {
@@ -1365,17 +1392,7 @@ std::vector<ElementPattern> XMLSchemaInference::AnalyzeDocumentStructure(const s
 	}
 	// If a specific root element is specified, find it
 	else if (!options.root_element.empty()) {
-		// Use XPath to find the specified root element
-		std::string xpath = "//" + options.root_element;
-
-		xmlXPathObjectPtr xpath_obj = EvalXPathChecked(xml_doc.xpath_ctx, xpath);
-
-		if (xpath_obj && xpath_obj->nodesetval && xpath_obj->nodesetval->nodeNr > 0) {
-			root = xpath_obj->nodesetval->nodeTab[0];
-		}
-
-		if (xpath_obj)
-			xmlXPathFreeObject(xpath_obj);
+		root = FindRootElement(root, options.root_element);
 
 		// Collect immediate children of the specified root
 		for (xmlNodePtr child = root->children; child; child = child->next) {

@@ -120,9 +120,10 @@ SELECT count(*) >= 0 FROM read_xml('test/xml/simple.xml', unnest_as='struct');
 ----
 true
 
-# Test 3.9: root_element parameter (documented, exists)
+# Test 3.9: root_element parameter (documented, exists). It names an element of the file: one that is
+# not there is an error (issue 323, test/sql/root_element_dom_sax_parity.test).
 query I
-SELECT count(*) >= 0 FROM read_xml('test/xml/simple.xml', root_element='root');
+SELECT count(*) >= 0 FROM read_xml('test/xml/simple.xml', root_element='books');
 ----
 true
 
