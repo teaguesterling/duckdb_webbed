@@ -1285,8 +1285,10 @@ void XMLReaderFunctions::ReadDocumentFunction(ClientContext &context, TableFunct
 				    stream_always || (parse_from_handle ? file_handle->GetFileSize() <= bind_data.max_file_size
 				                                        : ReadXMLFile(*file_handle, bind_data.max_file_size, content));
 
-				// A file over the size limit streams through SAX when the read allows it
-				bool use_sax = stream_always || (!fits && can_stream);
+				// A file over the size limit, or large enough to parse from its handle unless inference_mode := 'dom'
+				// asks for the DOM, streams through SAX when the read allows it
+				bool use_sax =
+				    stream_always || (can_stream && (!fits || (parse_from_handle && schema_options.inference_mode != "dom")));
 
 				if (!fits && !use_sax) {
 					if (!bind_data.ignore_errors) {

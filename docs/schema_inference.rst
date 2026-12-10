@@ -375,7 +375,8 @@ Choosing the Inference Pass
 ``inference_mode`` sets how bind-time inference reads each file.
 
 * ``'auto'`` (the default) uses DOM inference for a file under ``maximum_file_size``, and streams
-  the first ``sample_size`` records of a larger file (see the next section).
+  the first ``sample_size`` records of a larger file (see the next section). The scan streams a
+  file over ``maximum_file_size`` or over 16 MiB, as under ``'sax'``, and reads the rest as a tree.
 * ``'dom'`` parses the whole file into a tree and infers from every record. A file over
   ``maximum_file_size`` raises the size error instead of streaming a sample.
 * ``'sax'`` streams the file, one parse chunk at a time, and keeps only what inference needs per field:
@@ -398,7 +399,7 @@ Two differences between ``'dom'`` and ``'sax'`` are known. The streamed parse li
 256 nested elements and the DOM parse does not, so a document nested deeper reads under
 ``'sax'`` and raises a parse error under ``'dom'``. The streamed scan also returns rows as records
 complete, so with a ``LIMIT``, a malformed file whose error comes after its first parse chunk can
-return rows under ``'sax'`` where ``'dom'`` raises.
+return rows under ``'sax'``, or under ``'auto'`` for a file over 16 MiB, where ``'dom'`` raises.
 
 .. code-block:: sql
 

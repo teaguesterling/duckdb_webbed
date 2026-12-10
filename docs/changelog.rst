@@ -31,6 +31,15 @@ Output change in ``read_xml`` and ``read_html`` (#330, design).
   The error (#290) now names ``allow_empty := true`` next to ``columns``. A malformed file still
   raises with or without the flag.
 
+Performance in ``read_xml`` (#285).
+
+- Under ``inference_mode := 'auto'``, the scan streams a file over 16 MiB that it can seek, even
+  when the file fits ``maximum_file_size``. It no longer builds the whole document before its
+  first row, and a ``LIMIT`` stops the read early: a ``LIMIT 10`` over a 69 MB file over HTTP
+  takes 1.1s instead of 1.9s and reads 70 MB instead of 139 MB. With a ``LIMIT``, a malformed file
+  over 16 MiB whose error comes after its first parse chunk can now return rows where it raised.
+  ``inference_mode := 'dom'`` keeps the DOM scan.
+
 Error and memory-limit changes. No query results change.
 
 - A parse error from ``read_xml`` or ``read_xml_objects`` adds ``The file has N bytes.``, so a
