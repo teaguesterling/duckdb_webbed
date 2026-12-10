@@ -101,6 +101,8 @@ struct XMLReadFunctionData : public TableFunctionData {
 	idx_t max_file_size = 16777216; // 16MB default (files above this use SAX streaming)
 	string compression = "auto";
 	ParseMode parse_mode = ParseMode::XML; // Parsing mode (XML or HTML)
+	//! allow_empty: when record_element matches nothing in the files read for inference, bind the opaque column
+	bool allow_empty = false;
 
 	// Explicit schema information (when columns parameter is provided)
 	bool has_explicit_schema = false;

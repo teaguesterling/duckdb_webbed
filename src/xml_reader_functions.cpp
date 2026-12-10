@@ -593,13 +593,16 @@ static void ThrowRecordElementUnmatched(std::string message, const std::string &
 		           "in a default namespace. Write the path as element names only, such as 'root/item', which match "
 		           "by local name, or test local-name(), such as '//*[local-name()=''item'']'.";
 	}
-	message += StringUtil::Format(" To read a %s that may have no records, pass the columns parameter.", input);
+	message += StringUtil::Format(" To read a %s that may have no records, pass %s.", input,
+	                              StringUtil::Equals(input, "file") ? "allow_empty := true or the columns parameter"
+	                                                                : "the columns parameter");
 	throw InvalidInputException(message);
 }
 
 // Raise when record_element matched no element in any file that was read for inference, so a
 // misspelled name or a namespace mismatch does not read as a file without records. With columns,
-// inference does not run and such a file reads as no rows.
+// inference does not run and such a file reads as no rows. With allow_empty, the bind falls back to the
+// opaque column and the read returns no rows.
 static void CheckRecordElementMatched(const std::vector<FileInferenceResult> &results,
                                       const std::vector<std::string> &files, const XMLSchemaOptions &options,
                                       const char *function_name) {
@@ -686,7 +689,7 @@ static void MergeFileInferences(const std::vector<FileInferenceResult> &file_res
 			MergeInferredColumns(file_result.columns, union_schema, union_formats, union_fits_double, column_order,
 			                     schema_options);
 		}
-		if (raise) {
+		if (raise && !result.allow_empty) {
 			CheckRecordElementMatched(file_results, files, schema_options, function_name);
 		}
 
@@ -709,6 +712,10 @@ static void MergeFileInferences(const std::vector<FileInferenceResult> &file_res
 				result.column_datetime_formats[i] = (fmt_it != union_formats.end()) ? fmt_it->second : "";
 			}
 			RenameCaseDuplicateNames(names);
+		} else if (!schema_options.record_element.empty()) {
+			// No sampled file matched (allow_empty): a file past the sample may. Each of its records reads whole.
+			BindOpaqueRecordColumn(result, mode, return_types, names);
+			result.schema_options.max_depth = 1;
 		} else {
 			// Fallback to simple schema if no columns were inferred
 			BindFallbackColumn(mode, return_types, names);
@@ -949,6 +956,7 @@ unique_ptr<FunctionData> XMLReaderFunctions::ReadDocumentBind(ClientContext &con
 	// Inferred numeric columns admit only text they can reproduce. A `columns :=` type is the user's cast.
 	schema_options.lossless_numeric_text = !has_explicit_columns && schema_options.exact_numeric;
 	result->schema_options = schema_options;
+	result->allow_empty = file_input.multi_file_options && file_input.multi_file_options->allow_empty;
 
 	if (has_explicit_columns) {
 		return std::move(result);
@@ -962,6 +970,8 @@ unique_ptr<FunctionData> XMLReaderFunctions::ReadDocumentBind(ClientContext &con
 			result->column_types = expected.column_types;
 			result->column_datetime_formats = expected.column_datetime_formats;
 			result->inferred_schema = expected.inferred_schema;
+			// The opaque fallback lowers max_depth so each record reads whole
+			result->schema_options.max_depth = expected.schema_options.max_depth;
 		} else {
 			// COPY gives the target table's columns
 			result->has_explicit_schema = true;
@@ -1015,6 +1025,7 @@ static unique_ptr<FunctionData> ReadDocumentCombineSchema(ClientContext &context
 	result->compression = first.compression;
 	result->parse_mode = first.parse_mode;
 	result->schema_options = first.schema_options;
+	result->allow_empty = first.allow_empty;
 	return_types.clear();
 	names.clear();
 	MergeFileInferences(file_results, files, *result, return_types, names, true,

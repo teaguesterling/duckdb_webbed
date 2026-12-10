@@ -1,0 +1,181 @@
+# name: test/sql/github_issue_330_allow_empty_records.test
+# description: allow_empty reads a record_element that matches no element as zero rows (issue #330)
+# group: [sql]
+
+require webbed
+
+statement ok
+PRAGMA threads=1;
+
+# Two objects without <fields>, and a directory where one object has them
+statement ok
+COPY (SELECT '<CustomObject><label>A</label></CustomObject>') TO '{TEST_DIR}/i330_none_a.object' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\x01');
+
+statement ok
+COPY (SELECT '<CustomObject><label>B</label></CustomObject>') TO '{TEST_DIR}/i330_none_b.object' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\x01');
+
+statement ok
+COPY (SELECT '<CustomObject><fields><name>f1</name><length>10</length></fields><fields><name>f2</name><length>20</length></fields></CustomObject>') TO '{TEST_DIR}/i330_mixed_a.object' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\x01');
+
+statement ok
+COPY (SELECT '<CustomObject><label>B</label></CustomObject>') TO '{TEST_DIR}/i330_mixed_b.object' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\x01');
+
+statement ok
+COPY (SELECT '<CustomObject><fields><name>f1</name></CustomObject>') TO '{TEST_DIR}/i330_malformed.object' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\x01');
+
+# Without the flag, no match still raises (#290)
+statement error
+SELECT * FROM read_xml('{TEST_DIR}/i330_none_a.object', record_element := 'CustomObject/fields');
+----
+read_xml: record_element 'CustomObject/fields' matched no element in
+
+statement error
+SELECT * FROM read_xml('{TEST_DIR}/i330_none_a.object', record_element := 'fields');
+----
+To read a file that may have no records, pass allow_empty := true or the columns parameter.
+
+statement error
+SELECT * FROM read_xml('{TEST_DIR}/i330_none_*.object', record_element := 'CustomObject/fields', union_by_name := true);
+----
+matched no element in the 2 files read for schema inference
+
+statement error
+SELECT * FROM read_xml('{TEST_DIR}/i330_none_a.object', record_element := 'CustomObject/fields', allow_empty := false);
+----
+matched no element in
+
+# With the flag, one file binds the placeholder column and reads no rows
+query II
+SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM read_xml('{TEST_DIR}/i330_none_a.object', record_element := 'CustomObject/fields', allow_empty := true));
+----
+xml	XML
+
+query I
+SELECT count(*) FROM read_xml('{TEST_DIR}/i330_none_a.object', record_element := 'CustomObject/fields', allow_empty := true);
+----
+0
+
+query I
+SELECT count(*) FROM read_xml('{TEST_DIR}/i330_none_a.object', record_element := 'fields', allow_empty := true);
+----
+0
+
+query I
+SELECT count(*) FROM read_xml('{TEST_DIR}/i330_none_a.object', record_element := '//CustomObject/fields', allow_empty := true);
+----
+0
+
+# The same through the streaming path: a file over maximum_file_size, and streaming := true
+query II
+SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM read_xml('{TEST_DIR}/i330_none_a.object', record_element := 'CustomObject/fields', maximum_file_size := 10, allow_empty := true));
+----
+xml	XML
+
+query I
+SELECT count(*) FROM read_xml('{TEST_DIR}/i330_none_a.object', record_element := 'CustomObject/fields', maximum_file_size := 10, allow_empty := true);
+----
+0
+
+query I
+SELECT count(*) FROM read_xml('{TEST_DIR}/i330_none_a.object', record_element := 'CustomObject/fields', inference_mode := 'sax', allow_empty := true);
+----
+0
+
+statement error
+SELECT * FROM read_xml('{TEST_DIR}/i330_none_a.object', record_element := 'CustomObject/fields', maximum_file_size := 10);
+----
+matched no element in
+
+# A glob where no file matches, with union_by_name and filename
+query II
+SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM read_xml('{TEST_DIR}/i330_none_*.object', record_element := 'CustomObject/fields', union_by_name := true, filename := '@filename', allow_empty := true));
+----
+xml	XML
+@filename	VARCHAR
+
+query I
+SELECT count(*) FROM read_xml('{TEST_DIR}/i330_none_*.object', record_element := 'CustomObject/fields', union_by_name := true, filename := '@filename', allow_empty := true);
+----
+0
+
+query II
+SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM read_xml('{TEST_DIR}/i330_none_*.object', record_element := 'CustomObject/fields', filename := true, allow_empty := true));
+----
+xml	XML
+filename	VARCHAR
+
+query I
+SELECT count(*) FROM read_xml('{TEST_DIR}/i330_none_*.object', record_element := 'CustomObject/fields', maximum_file_size := 10, union_by_name := true, filename := true, allow_empty := true);
+----
+0
+
+# A glob where some files match: the flag changes nothing
+query III
+SELECT name, length, regexp_replace("@filename", '.*/', '') FROM read_xml('{TEST_DIR}/i330_mixed_*.object', record_element := 'CustomObject/fields', union_by_name := true, filename := '@filename', allow_empty := true) ORDER BY name;
+----
+f1	10	i330_mixed_a.object
+f2	20	i330_mixed_a.object
+
+query III
+SELECT name, length, regexp_replace("@filename", '.*/', '') FROM read_xml('{TEST_DIR}/i330_mixed_*.object', record_element := 'CustomObject/fields', union_by_name := true, filename := '@filename') ORDER BY name;
+----
+f1	10	i330_mixed_a.object
+f2	20	i330_mixed_a.object
+
+query II
+SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM read_xml('{TEST_DIR}/i330_mixed_*.object', record_element := 'CustomObject/fields', union_by_name := true, allow_empty := true));
+----
+name	VARCHAR
+length	INTEGER
+
+query I
+SELECT count(*) FROM read_xml('{TEST_DIR}/i330_mixed_*.object', record_element := 'CustomObject/fields', maximum_file_size := 10, union_by_name := true, allow_empty := true);
+----
+2
+
+# A malformed file raises, with or without the flag
+statement error
+SELECT * FROM read_xml('{TEST_DIR}/i330_malformed.object', record_element := 'CustomObject/fields', allow_empty := true);
+----
+i330_malformed.object
+
+statement error
+SELECT * FROM read_xml(['{TEST_DIR}/i330_none_a.object', '{TEST_DIR}/i330_malformed.object'], record_element := 'CustomObject/fields', union_by_name := true, allow_empty := true);
+----
+i330_malformed.object
+
+statement error
+SELECT * FROM read_xml('{TEST_DIR}/i330_malformed.object', record_element := 'CustomObject/fields');
+----
+i330_malformed.object
+
+# read_html takes the flag too, with its html placeholder
+statement ok
+COPY (SELECT '<html><body><p>x</p></body></html>') TO '{TEST_DIR}/i330_none.html' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\x01');
+
+statement error
+SELECT * FROM read_html('{TEST_DIR}/i330_none.html', record_element := 'table');
+----
+matched no element in
+
+query II
+SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM read_html('{TEST_DIR}/i330_none.html', record_element := 'table', allow_empty := true));
+----
+html	HTML
+
+query I
+SELECT count(*) FROM read_html('{TEST_DIR}/i330_none.html', record_element := 'table', allow_empty := true);
+----
+0
+
+# Records in a file past the schema sample read whole into the placeholder column, not as NULL
+query I
+SELECT count(*) FROM read_xml(['{TEST_DIR}/i330_none_a.object', '{TEST_DIR}/i330_mixed_a.object'], record_element := 'CustomObject/fields', sample_files := 1, allow_empty := true) WHERE xml IS NOT NULL;
+----
+2
+
+query I
+SELECT xml_extract_text(xml, '//name')[1] AS n FROM read_xml(['{TEST_DIR}/i330_none_a.object', '{TEST_DIR}/i330_mixed_a.object'], record_element := 'CustomObject/fields', sample_files := 1, allow_empty := true) ORDER BY n;
+----
+f1
+f2
