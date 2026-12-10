@@ -165,6 +165,11 @@ void ThrowXMLParseError(const std::string &file, const XMLParseFailure &failure,
 			message += "\n" + report;
 		}
 	}
+	if (failure.input_size.IsValid()) {
+		auto size = std::to_string(failure.input_size.GetIndex());
+		message += (file.empty() ? "\nThe input has " : "\nThe file has ") + size + " bytes.";
+		extra_info["input_size"] = size;
+	}
 	message += file.empty() ? "\nPass ignore_errors := true to skip input that fails to parse."
 	                        : "\nPass ignore_errors := true to skip files that fail to parse.";
 	throw InvalidInputException(extra_info, message);
