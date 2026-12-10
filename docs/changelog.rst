@@ -29,15 +29,20 @@ Design: ``allow_empty`` in ``read_xml`` and ``read_html`` (#331, fixes #330).
   The error (#290) now names ``allow_empty := true`` next to ``columns``. A malformed file still
   raises with or without the flag.
 
-Design: spacing in the HTML block reader (#316, fixes #314; #325, fixes #319). There is no way to
-get the old output back. #316 makes the ``nested_list`` case of the duck_blocks conformance corpus
-pass.
+Design: spacing in ``plain`` blocks in the HTML block reader (#316, fixes #314). There is no way
+to get the old output back.
 
 - A ``plain`` block no longer starts or ends with a space next to a block boundary: ``'outer '``
-  is now ``'outer'``. A comment, ``<script>``, ``<style>``, ``<noscript>``, ``<template>`` or
-  ``<svg>`` no longer splits a run of text into several ``plain`` blocks (#316).
-- A ``paragraph`` that a block follows no longer ends with a space: ``<p>para <ul>...`` gives
-  ``para`` (#325).
+  is now ``'outer'``. This matches the ``nested_list`` case of the duck_blocks conformance corpus.
+- A comment no longer splits a run of text into several ``plain`` blocks. This matches Pandoc and
+  the ``nested_list_comment`` case of the corpus.
+- A ``<script>``, ``<style>``, ``<noscript>``, ``<template>`` or ``<svg>`` no longer splits a run
+  of text either. No reference covers this part, and Pandoc splits the run at ``<script>`` and
+  ``<style>``, so the change is ``design``.
+
+Parity: a ``paragraph`` that a block follows no longer ends with a space (#325, fixes #319):
+``<p>para <ul>...`` gives ``para``. This matches Pandoc and the ``paragraph_before_list`` case of
+the duck_blocks conformance corpus.
 
 Fixes
 ~~~~~
