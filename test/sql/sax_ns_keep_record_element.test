@@ -1,0 +1,27 @@
+# name: test/sql/sax_ns_keep_record_element.test
+# description: A bare record_element matches a prefixed element by local name under namespaces := 'keep', on the streamed path as on the DOM path (#337)
+# group: [sql]
+
+require webbed
+
+query I
+SELECT name FROM read_xml('test/xml/sax_ns_keep_record_element.xml', record_element := 'item', namespaces := 'keep',
+  inference_mode := 'dom') ORDER BY name;
+----
+a
+b
+
+query I
+SELECT name FROM read_xml('test/xml/sax_ns_keep_record_element.xml', record_element := 'item', namespaces := 'keep',
+  inference_mode := 'sax') ORDER BY name;
+----
+a
+b
+
+# A streamed scan with explicit columns selects the same records
+query I
+SELECT name FROM read_xml('test/xml/sax_ns_keep_record_element.xml', record_element := 'item', namespaces := 'keep',
+  maximum_file_size := 1, columns := {'name': 'VARCHAR'}) ORDER BY name;
+----
+a
+b

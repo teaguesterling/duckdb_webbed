@@ -18,18 +18,6 @@ static XMLRecordStream::State &StreamState(void *ctx) {
 	return *static_cast<XMLRecordStream::State *>(static_cast<xmlParserCtxtPtr>(ctx)->_private);
 }
 
-// Compare an element name as read_xml resolves it: prefixed in namespaces := 'keep', local otherwise.
-static bool NameEquals(const std::string &name, const xmlChar *localname, const xmlChar *prefix, bool keep_prefix) {
-	auto local = reinterpret_cast<const char *>(localname);
-	if (keep_prefix && prefix) {
-		auto pre = reinterpret_cast<const char *>(prefix);
-		auto pre_len = strlen(pre);
-		return name.size() > pre_len && name.compare(0, pre_len, pre) == 0 && name[pre_len] == ':' &&
-		       name.compare(pre_len + 1, std::string::npos, local) == 0;
-	}
-	return name == local;
-}
-
 // root_element: the local name, or prefix:name to match the prefix as well (issue #323; DOM does the same).
 static bool RootNameMatches(const std::string &name, const xmlChar *localname, const xmlChar *prefix) {
 	auto local = reinterpret_cast<const char *>(localname);
@@ -61,7 +49,8 @@ static bool IsRecordStart(const XMLRecordStream::State &s, const xmlChar *localn
 		return s.record_path.Matches(s.open_names);
 	}
 	if (!s.record_tag.empty()) {
-		return NameEquals(s.record_tag, localname, prefix, s.keep_prefix);
+		// A bare tag matches the local name in every namespaces mode, as the DOM's record XPath does
+		return s.record_tag == reinterpret_cast<const char *>(localname);
 	}
 	if (!s.root_element.empty()) {
 		return s.root_depth > 0 && !s.root_done && s.depth == s.root_depth + 1;
@@ -288,7 +277,6 @@ XMLRecordStream::XMLRecordStream(std::unique_ptr<FileHandle> file_p, const std::
 	state.record_tag = tag;
 	state.root_element = options.root_element;
 	state.root_is_record = options.max_depth == 0;
-	state.keep_prefix = options.namespaces == "keep";
 	state.keep_records = keep_records;
 	state.max_records = max_records;
 	state.max_record_bytes = options.max_record_bytes;

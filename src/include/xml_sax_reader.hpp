@@ -30,9 +30,10 @@ public:
 
 	// Read the next part of the file while the parser works on the current one. Only for a stream read to its end:
 	// a stream that stops early would wait on, and download, a read it never parses.
+	// A pipe never prefetches, since its read can block until the writer closes it and a parse error would wait on it.
 	void PrefetchReads() {
 #if !defined(DUCKDB_NO_THREADS) && (!defined(__EMSCRIPTEN__) || defined(__EMSCRIPTEN_PTHREADS__))
-		prefetch = true;
+		prefetch = file->CanSeek();
 #endif
 	}
 
@@ -65,7 +66,6 @@ public:
 		std::string root_default_namespace;
 		std::string root_element;
 		bool root_is_record = false;
-		bool keep_prefix = false;
 		bool keep_records = false;
 		idx_t max_records = 0;
 		idx_t max_record_bytes = 0;
