@@ -397,9 +397,10 @@ Choosing the Inference Pass
   ``record_element`` that matches nothing gives no rows, because no file is read to check it. To
   get typed columns without inference, pass ``columns``.
 
-Three differences between ``'dom'`` and ``'sax'`` are known. The streamed parse lifts libxml2's limit of
-256 nested elements and the DOM parse does not, so a document nested deeper reads under
-``'sax'`` and raises a parse error under ``'dom'``. The streamed scan also returns rows as records
+Three differences between ``'dom'`` and ``'sax'`` are known. The streamed parse lifts libxml2's limits of
+256 nested elements and of 10,000,000 bytes in one text node or attribute value, and the DOM parse
+does not. A document past either limit reads under ``'sax'``, or under ``'auto'`` for a file over
+16 MiB, and raises a parse error under ``'dom'``. The streamed scan also returns rows as records
 complete, so with a ``LIMIT``, a malformed file whose error comes after its first parse chunk can
 return rows under ``'sax'``, or under ``'auto'`` for a file over 16 MiB, where ``'dom'`` raises. A
 streamed record may span at most a quarter of ``memory_limit`` (see ``streaming`` in

@@ -47,6 +47,8 @@ to get the old output back.
 - A ``<script>``, ``<style>``, ``<noscript>``, ``<template>`` or ``<svg>`` no longer splits a run
   of text either. No reference covers this part, and Pandoc splits the run at ``<script>`` and
   ``<style>``, so the change is ``design``.
+- ``duck_blocks_to_html`` now writes a newline between two ``plain`` blocks with no tag between
+  them, unless the first already ends in whitespace. It used to write nothing between them.
 
 Design: streamed reads of large XML files in ``read_xml`` (#337, #285). Under the default
 ``inference_mode := 'auto'``, a file over 16 MiB that can seek, and that fits a raised
@@ -58,6 +60,9 @@ returns the same columns, types and rows. To get the old output back, pass
 - With a ``LIMIT``, a malformed file whose error comes after its first parse chunk can return rows
   where it raised.
 - A document nested deeper than 256 elements now binds where it raised.
+- A text node or attribute value over 10,000,000 bytes now reads where it raised, and
+  ``ignore_errors := true`` no longer skips such a file. The streamed read lifts this libxml2
+  limit. To get the error back, pass ``inference_mode := 'dom'``.
 - A record that spans more than a quarter of ``memory_limit`` now raises the streamed record-size
   error, where the DOM read it.
 
