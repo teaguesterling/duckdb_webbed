@@ -1,39 +1,21 @@
 Changelog
 =========
 
-Unreleased
-----------
-
-Performance in ``read_xml`` (#285).
-
-- Under ``inference_mode := 'auto'``, the scan streams a file over 16 MiB that it can seek, even
-  when the file fits ``maximum_file_size``. It no longer builds the whole document before its
-  first row, and a ``LIMIT`` stops the read early: a ``LIMIT 10`` over a 69 MB file over HTTP
-  takes 1.1s instead of 1.9s and reads 70 MB instead of 139 MB. With a ``LIMIT``, a malformed file
-  over 16 MiB whose error comes after its first parse chunk can now return rows where it raised.
-  ``inference_mode := 'dom'`` keeps the DOM scan.
-- Under ``inference_mode := 'auto'``, bind infers such a file in one streamed pass, as
-  ``inference_mode := 'sax'`` does, instead of parsing it into a tree. It infers the same columns
-  and types. The same query takes 0.8s instead of 1.1s, and its peak memory falls from about
-  1.0 GB to 70 MB. A document nested deeper than 256 elements now binds where it raised. A record
-  that spans more than a quarter of ``memory_limit`` now raises the streamed record-size error.
-  ``inference_mode := 'dom'`` keeps DOM inference.
-- A streamed inference pass over the whole file (``inference_mode := 'sax'``, or the pass above)
-  reads the next part of the file while it parses the current one. The same query takes 0.7s
-  instead of 0.8s over HTTP.
-
 v2.18.0 (Current)
 -----------------
 
 v2.17.1 was not released. Its changes are in this release, under *Other changes*.
 
+Changes contributed by **@bendrucker** (#331, #337).
+
 Output changes
 ~~~~~~~~~~~~~~
 
-This release has three design changes: #327, #331 and #316. The release policy allows two. The
-third, #316, keeps a run of text whole across ``<script>`` and ``<style>``, as a browser shows it.
-No reference covers that, and Pandoc splits the run there. The maintainer chose to ship it in this
-release rather than make the output match Pandoc.
+This release has four design changes: #327, #331, #316 and #337. The release policy allows two.
+#316 keeps a run of text whole across ``<script>`` and ``<style>``, as a browser shows it. No
+reference covers that, and Pandoc splits the run there. #337 streams large XML files in
+``read_xml`` for the speed and memory gains in #285, and ``inference_mode := 'dom'`` gets the old
+output back. The maintainer chose to ship both in this release.
 
 Design: ``root_element`` in ``read_xml`` and ``read_html`` (#327, fixes #323). It now means the
 same in DOM and streaming reads: the first element, in document order, whose local name equals
@@ -66,6 +48,25 @@ to get the old output back.
   of text either. No reference covers this part, and Pandoc splits the run at ``<script>`` and
   ``<style>``, so the change is ``design``.
 
+Design: streamed reads of large XML files in ``read_xml`` (#337, #285). Under the default
+``inference_mode := 'auto'``, a file over 16 MiB that can seek, and that fits a raised
+``maximum_file_size``, now streams: bind infers it in one streamed pass, as
+``inference_mode := 'sax'`` does, and the scan returns rows as records complete. Valid input
+returns the same columns, types and rows. To get the old output back, pass
+``inference_mode := 'dom'``.
+
+- With a ``LIMIT``, a malformed file whose error comes after its first parse chunk can return rows
+  where it raised.
+- A document nested deeper than 256 elements now binds where it raised.
+- A record that spans more than a quarter of ``memory_limit`` now raises the streamed record-size
+  error, where the DOM read it.
+
+Correction: under ``namespaces := 'keep'``, a streamed read matches a bare ``record_element``
+against a prefixed element by local name, as the ``record_element`` parameter documents and the
+DOM read does (#337). ``record_element := 'item'`` now reads ``<p:item>`` records under
+``inference_mode := 'sax'`` and in a file over ``maximum_file_size``. It used to raise or return no
+rows.
+
 Parity: a ``paragraph`` that a block follows no longer ends with a space (#325, fixes #319):
 ``<p>para <ul>...`` gives ``para``. This matches Pandoc and the ``paragraph_before_list`` case of
 the duck_blocks conformance corpus.
@@ -90,6 +91,11 @@ Performance. No query results change.
   to 41 in a test (#321, #285).
 - A streamed read makes fewer requests too: a 20 MB file went from 331 to 8 in a test. Each
   open stream holds up to 8 MiB more memory (#322).
+- A large file that streams under the design change above no longer builds the whole document,
+  and a ``LIMIT`` stops the read early (#337). In a test, ``LIMIT 10`` over a 69 MB file over HTTP
+  took 0.7s instead of 1.8s, and peak memory fell from about 1.0 GB to 78 MB.
+- A streamed inference pass over the whole file reads the next part of the file while it parses the
+  current one (#337).
 
 Other changes
 ~~~~~~~~~~~~~
