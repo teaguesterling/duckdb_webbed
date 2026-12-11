@@ -31,11 +31,16 @@ no way to get the old output back.
 Design: ``allow_empty`` in ``read_xml`` and ``read_html`` (#331, fixes #330).
 
 - With ``allow_empty := true``, a ``record_element`` that matches no element in any file read for
-  schema inference reads as no rows. It used to raise. The read binds one ``xml XML`` column
-  (``html HTML`` in ``read_html``), plus the ``filename`` column when it's set. When some files
-  match, inference runs on them as before. To get the error back, leave ``allow_empty`` unset.
+  schema inference no longer raises. The read binds one ``xml XML`` column (``html HTML`` in
+  ``read_html``), plus the ``filename`` column when it's set. It returns no rows, unless a file
+  past the schema sample has records: those come back whole in that column. When some sampled
+  files match, inference runs on them as before. To get the error back, leave ``allow_empty`` unset.
   The error (#290) now names ``allow_empty := true`` next to ``columns``. A malformed file still
   raises with or without the flag.
+
+Correction: with ``record_element`` and ``ignore_errors := true``, when every file read for schema
+inference fails to parse, the records of a later file now come back whole in the ``xml`` column
+(#331). Each used to be NULL. This needs no ``allow_empty``.
 
 Design: spacing in ``plain`` blocks in the HTML block reader (#316, fixes #314). There is no way
 to get the old output back.

@@ -66,7 +66,8 @@ error naming the file's root element, rather than returning an empty table. ``re
 ``read_html``, ``parse_xml`` and ``parse_html`` all raise it. Pass ``columns`` to read a file or
 document that may have no records, such as an empty feed, as no rows. ``read_xml`` and ``read_html`` also
 take ``allow_empty := true``, which keeps inference for the files that match and binds one opaque
-``xml`` (or ``html``) column with no rows when none do.
+``xml`` (or ``html``) column when no file read for inference matches. That column has no rows,
+unless a file past the schema sample has records: those come back whole in it.
 
 .. note::
 
