@@ -1,0 +1,29 @@
+# name: test/sql/github_issue_330_late_records_ignore_errors.test
+# description: with ignore_errors, records in a file past an unreadable schema sample read whole (issue #330, PR #331)
+# group: [sql]
+
+require webbed
+
+statement ok
+PRAGMA threads=1;
+
+statement ok
+COPY (SELECT '<r><item><a>1</a></r>') TO '{TEST_DIR}/i330_late_bad.xml' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\x01');
+
+statement ok
+COPY (SELECT '<r><item><a>1</a></item><item><a>2</a></item></r>') TO '{TEST_DIR}/i330_late_good.xml' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\x01');
+
+# No allow_empty: every sampled file fails to parse, so the read binds the opaque xml column.
+# The later file's records must come back whole, not as NULL.
+query I
+SELECT xml_extract_text(xml, '//a')[1] AS a FROM read_xml(['{TEST_DIR}/i330_late_bad.xml', '{TEST_DIR}/i330_late_good.xml'], record_element := 'item', ignore_errors := true, sample_files := 1) ORDER BY a;
+----
+1
+2
+
+# The same through the streaming path
+query I
+SELECT xml_extract_text(xml, '//a')[1] AS a FROM read_xml(['{TEST_DIR}/i330_late_bad.xml', '{TEST_DIR}/i330_late_good.xml'], record_element := 'item', ignore_errors := true, sample_files := 1, maximum_file_size := 30) ORDER BY a;
+----
+1
+2
