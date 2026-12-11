@@ -965,7 +965,10 @@ ingesting untrusted documents is safe by default:
   so libxml2's built-in limits on entity expansion, nesting depth, and name/text length stay
   active. A nested-entity bomb does not amplify, and pathologically deep documents are rejected
   rather than overflowing the stack. The depth limit of 256 levels applies to HTML too, and a
-  deeper document raises an error instead of returning a truncated tree.
+  deeper document raises an error instead of returning a truncated tree. The exception is the
+  streamed `read_xml` path, the default for files over 16 MiB: it sets `XML_PARSE_HUGE`, so the
+  10,000,000-byte limits on a text node and an attribute value do not apply there.
+  `inference_mode := 'dom'` keeps them.
 - **HTML block reads are bounded by `memory_limit`.** `read_html_blocks` estimates each parsed
   document's memory from its markup as it reads and stops a file whose estimate passes what's
   left of `memory_limit`, shared across the threads of one read. It buffers its rows in DuckDB-managed memory,
