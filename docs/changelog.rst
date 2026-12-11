@@ -59,10 +59,13 @@ returns the same columns, types and rows. To get the old output back, pass
 
 - With a ``LIMIT``, a malformed file whose error comes after its first parse chunk can return rows
   where it raised.
-- A document nested deeper than 256 elements now binds where it raised.
-- A text node or attribute value over 10,000,000 bytes now reads where it raised, and
-  ``ignore_errors := true`` no longer skips such a file. The streamed read lifts this libxml2
-  limit. To get the error back, pass ``inference_mode := 'dom'``.
+- A document nested 257 to 2048 elements deep now reads where it raised. A deeper document still
+  raises.
+- The streamed read lifts more libxml2 limits. These now read where they raised: text, an
+  attribute value, a CDATA section, a comment or a processing instruction over 10,000,000 bytes;
+  a name over 50,000 bytes; and a deeper chain of entity references (30 reads, 100 still raises).
+  ``ignore_errors := true`` no longer skips such a file. To get the errors back, pass
+  ``inference_mode := 'dom'``.
 - A record that spans more than a quarter of ``memory_limit`` now raises the streamed record-size
   error, where the DOM read it.
 
