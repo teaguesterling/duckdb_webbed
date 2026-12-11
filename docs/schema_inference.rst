@@ -66,7 +66,8 @@ error naming the file's root element, rather than returning an empty table. ``re
 ``read_html``, ``parse_xml`` and ``parse_html`` all raise it. Pass ``columns`` to read a file or
 document that may have no records, such as an empty feed, as no rows. ``read_xml`` and ``read_html`` also
 take ``allow_empty := true``, which keeps inference for the files that match and binds one opaque
-``xml`` (or ``html``) column with no rows when none do.
+``xml`` (or ``html``) column when no file read for inference matches. That column has no rows,
+unless a file past the schema sample has records: those come back whole in it.
 
 .. note::
 
@@ -397,9 +398,12 @@ Choosing the Inference Pass
   ``record_element`` that matches nothing gives no rows, because no file is read to check it. To
   get typed columns without inference, pass ``columns``.
 
-Three differences between ``'dom'`` and ``'sax'`` are known. The streamed parse lifts libxml2's limit of
-256 nested elements and the DOM parse does not, so a document nested deeper reads under
-``'sax'`` and raises a parse error under ``'dom'``. The streamed scan also returns rows as records
+Three differences between ``'dom'`` and ``'sax'`` are known. The streamed parse raises libxml2's
+limits, and the DOM parse does not. The nesting depth limit goes from 256 elements to 2048. The
+10,000,000-byte limits on text, attribute values, CDATA sections, comments and processing
+instructions are lifted, as is the 50,000-byte limit on a name. A document past a DOM limit, but
+no deeper than 2048 elements, reads under ``'sax'``, or under ``'auto'`` for a file over 16 MiB,
+and raises a parse error under ``'dom'``. The streamed scan also returns rows as records
 complete, so with a ``LIMIT``, a malformed file whose error comes after its first parse chunk can
 return rows under ``'sax'``, or under ``'auto'`` for a file over 16 MiB, where ``'dom'`` raises. A
 streamed record may span at most a quarter of ``memory_limit`` (see ``streaming`` in

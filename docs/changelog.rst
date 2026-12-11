@@ -31,11 +31,16 @@ no way to get the old output back.
 Design: ``allow_empty`` in ``read_xml`` and ``read_html`` (#331, fixes #330).
 
 - With ``allow_empty := true``, a ``record_element`` that matches no element in any file read for
-  schema inference reads as no rows. It used to raise. The read binds one ``xml XML`` column
-  (``html HTML`` in ``read_html``), plus the ``filename`` column when it's set. When some files
-  match, inference runs on them as before. To get the error back, leave ``allow_empty`` unset.
+  schema inference no longer raises. The read binds one ``xml XML`` column (``html HTML`` in
+  ``read_html``), plus the ``filename`` column when it's set. It returns no rows, unless a file
+  past the schema sample has records: those come back whole in that column. When some sampled
+  files match, inference runs on them as before. To get the error back, leave ``allow_empty`` unset.
   The error (#290) now names ``allow_empty := true`` next to ``columns``. A malformed file still
   raises with or without the flag.
+
+Correction: with ``record_element`` and ``ignore_errors := true``, when every file read for schema
+inference fails to parse, the records of a later file now come back whole in the ``xml`` column
+(#331). Each used to be NULL. This needs no ``allow_empty``.
 
 Design: spacing in ``plain`` blocks in the HTML block reader (#316, fixes #314). There is no way
 to get the old output back.
@@ -47,6 +52,8 @@ to get the old output back.
 - A ``<script>``, ``<style>``, ``<noscript>``, ``<template>`` or ``<svg>`` no longer splits a run
   of text either. No reference covers this part, and Pandoc splits the run at ``<script>`` and
   ``<style>``, so the change is ``design``.
+- ``duck_blocks_to_html`` now writes a newline between two ``plain`` blocks with no tag between
+  them, unless the first already ends in whitespace. It used to write nothing between them.
 
 Design: streamed reads of large XML files in ``read_xml`` (#337, #285). Under the default
 ``inference_mode := 'auto'``, a file over 16 MiB that can seek, and that fits a raised
@@ -57,7 +64,13 @@ returns the same columns, types and rows. To get the old output back, pass
 
 - With a ``LIMIT``, a malformed file whose error comes after its first parse chunk can return rows
   where it raised.
-- A document nested deeper than 256 elements now binds where it raised.
+- A document nested 257 to 2048 elements deep now reads where it raised. A deeper document still
+  raises.
+- The streamed read lifts more libxml2 limits. These now read where they raised: text, an
+  attribute value, a CDATA section, a comment or a processing instruction over 10,000,000 bytes;
+  a name over 50,000 bytes; and a deeper chain of entity references (30 reads, 100 still raises).
+  ``ignore_errors := true`` no longer skips such a file. To get the errors back, pass
+  ``inference_mode := 'dom'``.
 - A record that spans more than a quarter of ``memory_limit`` now raises the streamed record-size
   error, where the DOM read it.
 
