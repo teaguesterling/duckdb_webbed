@@ -1,6 +1,27 @@
 Changelog
 =========
 
+Unreleased
+----------
+
+Performance in ``read_xml`` (#285).
+
+- Under ``inference_mode := 'auto'``, the scan streams a file over 16 MiB that it can seek, even
+  when the file fits ``maximum_file_size``. It no longer builds the whole document before its
+  first row, and a ``LIMIT`` stops the read early: a ``LIMIT 10`` over a 69 MB file over HTTP
+  takes 1.1s instead of 1.9s and reads 70 MB instead of 139 MB. With a ``LIMIT``, a malformed file
+  over 16 MiB whose error comes after its first parse chunk can now return rows where it raised.
+  ``inference_mode := 'dom'`` keeps the DOM scan.
+- Under ``inference_mode := 'auto'``, bind infers such a file in one streamed pass, as
+  ``inference_mode := 'sax'`` does, instead of parsing it into a tree. It infers the same columns
+  and types. The same query takes 0.8s instead of 1.1s, and its peak memory falls from about
+  1.0 GB to 70 MB. A document nested deeper than 256 elements now binds where it raised. A record
+  that spans more than a quarter of ``memory_limit`` now raises the streamed record-size error.
+  ``inference_mode := 'dom'`` keeps DOM inference.
+- A streamed inference pass over the whole file (``inference_mode := 'sax'``, or the pass above)
+  reads the next part of the file while it parses the current one. The same query takes 0.7s
+  instead of 0.8s over HTTP.
+
 v2.18.0 (Current)
 -----------------
 

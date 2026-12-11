@@ -6,6 +6,7 @@
 #include "duckdb/common/string_util.hpp"
 #include <libxml/SAX2.h>
 #include <cctype>
+#include <system_error>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -15,18 +16,6 @@ namespace duckdb {
 // rides on the context's _private slot.
 static XMLRecordStream::State &StreamState(void *ctx) {
 	return *static_cast<XMLRecordStream::State *>(static_cast<xmlParserCtxtPtr>(ctx)->_private);
-}
-
-// Compare an element name as read_xml resolves it: prefixed in namespaces := 'keep', local otherwise.
-static bool NameEquals(const std::string &name, const xmlChar *localname, const xmlChar *prefix, bool keep_prefix) {
-	auto local = reinterpret_cast<const char *>(localname);
-	if (keep_prefix && prefix) {
-		auto pre = reinterpret_cast<const char *>(prefix);
-		auto pre_len = strlen(pre);
-		return name.size() > pre_len && name.compare(0, pre_len, pre) == 0 && name[pre_len] == ':' &&
-		       name.compare(pre_len + 1, std::string::npos, local) == 0;
-	}
-	return name == local;
 }
 
 // root_element: the local name, or prefix:name to match the prefix as well (issue #323; DOM does the same).
@@ -60,7 +49,8 @@ static bool IsRecordStart(const XMLRecordStream::State &s, const xmlChar *localn
 		return s.record_path.Matches(s.open_names);
 	}
 	if (!s.record_tag.empty()) {
-		return NameEquals(s.record_tag, localname, prefix, s.keep_prefix);
+		// A bare tag matches the local name in every namespaces mode, as the DOM's record XPath does
+		return s.record_tag == reinterpret_cast<const char *>(localname);
 	}
 	if (!s.root_element.empty()) {
 		return s.root_depth > 0 && !s.root_done && s.depth == s.root_depth + 1;
@@ -287,7 +277,6 @@ XMLRecordStream::XMLRecordStream(std::unique_ptr<FileHandle> file_p, const std::
 	state.record_tag = tag;
 	state.root_element = options.root_element;
 	state.root_is_record = options.max_depth == 0;
-	state.keep_prefix = options.namespaces == "keep";
 	state.keep_records = keep_records;
 	state.max_records = max_records;
 	state.max_record_bytes = options.max_record_bytes;
@@ -317,6 +306,9 @@ XMLRecordStream::XMLRecordStream(std::unique_ptr<FileHandle> file_p, const std::
 }
 
 XMLRecordStream::~XMLRecordStream() {
+	if (prefetched.valid()) {
+		prefetched.wait();
+	}
 	ReleaseRecords();
 	if (ctxt) {
 		if (ctxt->myDoc) {
@@ -327,11 +319,43 @@ XMLRecordStream::~XMLRecordStream() {
 	}
 }
 
+void XMLRecordStream::StartPrefetch() {
+	auto read_size = next_read_size;
+	next_read_size = MinValue<idx_t>(read_size * 2, MAX_READ_SIZE);
+	if (prefetch_buffer.capacity() > MAX_READ_SIZE) {
+		std::string().swap(prefetch_buffer);
+	}
+	prefetch_buffer.clear();
+	prefetch_buffer.reserve(MAX_READ_SIZE);
+	prefetch_buffer.resize(read_size);
+	auto handle = file.get();
+	auto dest = &prefetch_buffer[0];
+	try {
+		prefetched =
+		    std::async(std::launch::async, [handle, dest, read_size]() { return handle->Read(dest, read_size); });
+	} catch (const std::system_error &) {
+		// No thread to read on: read synchronously from here on
+		prefetch = false;
+		next_read_size = read_size;
+	}
+}
+
 bool XMLRecordStream::ParseChunk() {
 	if (finished) {
 		return false;
 	}
-	if (unread_offset == unread.size()) {
+	if (unread_offset == unread.size() && prefetched.valid()) {
+		auto got = prefetched.get();
+		if (got < 0) {
+			throw IOException("Could not read from file \"%s\"", filename);
+		}
+		std::swap(unread, prefetch_buffer);
+		unread.resize(UnsafeNumericCast<idx_t>(got));
+		unread_offset = 0;
+		if (got > 0) {
+			StartPrefetch();
+		}
+	} else if (unread_offset == unread.size()) {
 		auto read_size = next_read_size;
 		next_read_size = MinValue<idx_t>(read_size * 2, MAX_READ_SIZE);
 		// A non-seekable input's prefix can be larger than the largest read. Free it once the parser has it.
@@ -348,6 +372,9 @@ bool XMLRecordStream::ParseChunk() {
 		}
 		unread.resize(UnsafeNumericCast<idx_t>(got));
 		unread_offset = 0;
+		if (prefetch && got > 0) {
+			StartPrefetch();
+		}
 	}
 	const char *data = unread.data() + unread_offset;
 	idx_t bytes_read = MinValue<idx_t>(unread.size() - unread_offset, CHUNK_SIZE);
@@ -489,6 +516,7 @@ std::vector<XMLColumnInfo> SAXStreamReader::InferSchemaFullPass(FileSystem &fs, 
                                                                 RecordMatchReport *report) {
 	XMLShapeAccumulator accumulator(options);
 	XMLRecordStream stream(OpenXMLFile(fs, filename, options.compression), filename, options);
+	stream.PrefetchReads();
 	bool more = true;
 	while (more) {
 		more = stream.ParseChunk();

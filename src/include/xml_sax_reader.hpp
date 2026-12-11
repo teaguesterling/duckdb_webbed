@@ -5,6 +5,7 @@
 #include "xml_schema_inference.hpp"
 #include "duckdb/common/file_system.hpp"
 #include <libxml/parser.h>
+#include <future>
 #include <string>
 #include <vector>
 
@@ -26,6 +27,15 @@ public:
 	// Parse the next chunk of the file, adding any records it completes to Records(). Returns false
 	// once the document ends or max_records is reached. Throws on malformed XML.
 	bool ParseChunk();
+
+	// Read the next part of the file while the parser works on the current one. Only for a stream read to its end:
+	// a stream that stops early would wait on, and download, a read it never parses.
+	// A pipe never prefetches, since its read can block until the writer closes it and a parse error would wait on it.
+	void PrefetchReads() {
+#if !defined(DUCKDB_NO_THREADS) && (!defined(__EMSCRIPTEN__) || defined(__EMSCRIPTEN_PTHREADS__))
+		prefetch = file->CanSeek();
+#endif
+	}
 
 	const std::vector<xmlNodePtr> &Records() const {
 		return state.records;
@@ -56,7 +66,6 @@ public:
 		std::string root_default_namespace;
 		std::string root_element;
 		bool root_is_record = false;
-		bool keep_prefix = false;
 		bool keep_records = false;
 		idx_t max_records = 0;
 		idx_t max_record_bytes = 0;
@@ -100,6 +109,7 @@ private:
 
 	void CheckMemory();
 	[[noreturn]] void ThrowParseError();
+	void StartPrefetch();
 
 	std::string filename;
 	std::unique_ptr<FileHandle> file;
@@ -112,6 +122,10 @@ private:
 	idx_t unread_offset = 0;
 	idx_t next_read_size = FIRST_READ_SIZE;
 	bool finished = false;
+	bool prefetch = false;
+	// The read in flight and the buffer it fills, swapped into unread once the parser has taken unread.
+	std::string prefetch_buffer;
+	std::future<int64_t> prefetched;
 };
 
 class SAXStreamReader {
