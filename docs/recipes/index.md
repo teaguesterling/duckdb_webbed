@@ -1,6 +1,6 @@
 # Recipes
 
-Each page solves one task. It has the input, the SQL and the real output.
+Each page solves one task. It has the input, the SQL and the real output. The output is shown with `.mode box`: at the default `duckdb` prompt you also see a row of column types under the header, and the columns are wider.
 
 - [Turn an XML or RSS feed into a typed table](turn-an-xml-feed-into-a-table.md): make one typed row for each record in a feed or export.
 - [Read XML files that are too large to load whole](read-large-xml-files.md): stream files that are over the size limit, and find fields that appear late.

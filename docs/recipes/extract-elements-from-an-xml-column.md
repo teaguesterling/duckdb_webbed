@@ -53,6 +53,6 @@ FROM 'docs.parquet';
 
 - `xml_extract_text` returns text. `xml_extract_elements` returns the markup of each match.
 - A document with no match gives an empty list.
-- A `NULL` value, or a value that is not XML, also gives an empty list, with no error. Check such rows with `xml_valid`.
+- A `NULL` value gives `NULL`. A value that is not XML gives an empty list, with no error. Check such rows with `xml_valid`.
 
 Tested on DuckDB 2.0.1, webbed 2.18.0 (community builds).

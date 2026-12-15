@@ -59,7 +59,7 @@ FROM read_text('catalog.xml');
 
 ## Notes and limits
 
-- `record_element` matches the local name. `prefix:name` also matches the prefix, so `book` and `cat:book` both work when the prefix is in the file.
+- `record_element` matches the local name, so use `book`, not `cat:book`. A name with a prefix matches no element and the query fails.
 - In XPath, the prefix you choose does not need to match the file. The namespace address must match.
 - An element with attributes becomes a struct. Its text is in `#text` and each attribute has its own field.
 - `//*[local-name()='title']` selects by local name and ignores namespaces.
