@@ -19,10 +19,12 @@ extensions = [
     'sphinx.ext.viewcode',
     'sphinx.ext.napoleon',
     'myst_parser',
+    'sphinx_llm.txt',
 ]
 
 templates_path = ['_templates']
-exclude_patterns = ['_build', 'Thumbs.db', '.DS_Store', 'archive']
+exclude_patterns = ['_build', 'Thumbs.db', '.DS_Store', 'archive',
+                    'briefs', 'internal', 'superpowers', 'tasks', 'plans']
 
 # Support both RST and Markdown
 source_suffix = {
