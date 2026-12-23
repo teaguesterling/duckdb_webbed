@@ -1,0 +1,41 @@
+# name: test/sql/github_issue_335_html_blocks_missing_file.test
+# description: read_html_blocks raises for a missing file in a list under ignore_errors, as read_xml and read_json do (issue #335)
+# group: [sql]
+
+require webbed
+
+statement ok
+COPY (SELECT '<html><body><p>hi</p></body></html>') TO '{TEST_DIR}/i335_h.html' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\x01');
+
+statement ok
+COPY (SELECT '<r><x><v>1</v></x></r>') TO '{TEST_DIR}/i335_a.xml' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\x01');
+
+# The issue's repro: ignore_errors does not skip a missing file
+statement error
+SELECT count(*) FROM read_html_blocks(['{TEST_DIR}/i335_h.html', '{TEST_DIR}/i335_nope.html'], ignore_errors := true);
+----
+No files found that match the pattern
+
+# A glob that matches nothing raises too
+statement error
+SELECT count(*) FROM read_html_blocks(['{TEST_DIR}/i335_h.html', '{TEST_DIR}/i335_nomatch_*.html'], ignore_errors := true);
+----
+No files found that match the pattern
+
+# The same input raises in read_xml, so the two agree
+statement error
+SELECT count(*) FROM read_xml(['{TEST_DIR}/i335_a.xml', '{TEST_DIR}/i335_nope.xml'], ignore_errors := true);
+----
+No files found that match the pattern
+
+# Without ignore_errors it raises, as before
+statement error
+SELECT count(*) FROM read_html_blocks(['{TEST_DIR}/i335_h.html', '{TEST_DIR}/i335_nope.html']);
+----
+No files found that match the pattern
+
+# Every file present: ignore_errors reads them
+query I
+SELECT count(*) > 0 FROM read_html_blocks(['{TEST_DIR}/i335_h.html'], ignore_errors := true);
+----
+true

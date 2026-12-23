@@ -159,12 +159,15 @@ void DOMCostCounter::FeedBytes(const char *data, idx_t size) {
 	}
 }
 
-vector<OpenFileInfo> GlobFilePatterns(FileSystem &fs, const vector<string> &patterns, bool skip_missing) {
+vector<OpenFileInfo> GlobFilePatterns(FileSystem &fs, const vector<string> &patterns, bool allow_empty) {
 	vector<OpenFileInfo> files;
 	for (const auto &pattern : patterns) {
 		// Sorted for an order independent of the filesystem, as read_csv does. Readers keep it across threads.
 		auto matched = fs.Glob(pattern);
-		if (matched.empty() && !skip_missing) {
+		if (matched.empty()) {
+			if (allow_empty) {
+				continue;
+			}
 			throw IOException("No files found that match the pattern \"%s\"", pattern);
 		}
 		std::sort(matched.begin(), matched.end(),
