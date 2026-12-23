@@ -1,6 +1,15 @@
 Changelog
 =========
 
+Unreleased
+----------
+
+Output change in ``read_html_blocks`` (#335, #341). A path in a list that matches no file now
+raises, also with ``ignore_errors := true``, as in ``read_xml``. The v2.18.0 entry on this page
+says ``ignore_errors`` skips it, which was true for ``read_html_blocks`` in that release. To skip
+a missing path, pass ``allow_empty := true``. When no path matches, the read returns no rows.
+``ignore_errors`` still skips a file that fails as a document.
+
 v2.18.0 (Current)
 -----------------
 
