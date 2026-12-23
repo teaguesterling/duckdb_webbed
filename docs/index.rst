@@ -12,6 +12,19 @@ A comprehensive XML and HTML processing extension for DuckDB that enables SQL-na
 
 .. toctree::
    :maxdepth: 2
+   :caption: Recipes
+
+   recipes/index
+   recipes/turn-an-xml-feed-into-a-table
+   recipes/read-large-xml-files
+   recipes/fix-wrong-column-types
+   recipes/select-xml-records-under-namespaces
+   recipes/get-an-html-table-into-duckdb
+   recipes/extract-elements-from-an-xml-column
+   recipes/write-query-results-as-xml
+
+.. toctree::
+   :maxdepth: 2
    :caption: Function Reference
 
    functions/index
