@@ -1,8 +1,8 @@
 Changelog
 =========
 
-Unreleased
-----------
+v2.19.0 (Current)
+-----------------
 
 Output change in ``read_html_blocks`` (#335, #341). A path in a list that matches no file now
 raises, also with ``ignore_errors := true``, as in ``read_xml``. The v2.18.0 entry on this page
@@ -12,8 +12,16 @@ says ``ignore_errors`` skips it. That was true only for ``read_html_blocks``. ``
 ``allow_empty := true``, a read where no path matches returns no rows.
 ``ignore_errors`` still skips a file that fails as a document.
 
-v2.18.0 (Current)
------------------
+Other changes
+~~~~~~~~~~~~~
+
+- ``read_html_blocks`` takes ``allow_empty`` (#341).
+- New usage recipes in the docs, and an ``llms.txt`` for the docs site (#340).
+- The v2.18.0 entry on this page now states the streamed ``read_xml`` limits and the
+  ``allow_empty`` row behaviour as measured (#339).
+
+v2.18.0
+-------
 
 v2.17.1 was not released. Its changes are in this release, under *Other changes*.
 
