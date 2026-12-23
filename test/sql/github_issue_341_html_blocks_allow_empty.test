@@ -1,0 +1,73 @@
+# name: test/sql/github_issue_341_html_blocks_allow_empty.test
+# description: read_html_blocks takes allow_empty as read_xml, read_html and read_html_objects do: it skips a path that matches no file (#341, after #335)
+# group: [sql]
+
+require webbed
+
+statement ok
+COPY (SELECT '<html><body><p>hi</p></body></html>') TO '{TEST_DIR}/i341_h.html' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\x01');
+
+statement ok
+COPY (SELECT '<r><x><v>1</v></x></r>') TO '{TEST_DIR}/i341_a.xml' (FORMAT csv, HEADER false, QUOTE '', ESCAPE '', DELIMITER '\x01');
+
+# Without allow_empty a missing path in a list raises, ignore_errors or not (#335)
+statement error
+SELECT count(*) FROM read_html_blocks(['{TEST_DIR}/i341_h.html', '{TEST_DIR}/i341_nope.html'], ignore_errors := true);
+----
+No files found that match the pattern
+
+# A missing path in a list is skipped; the file that exists is read
+query I
+SELECT count(*) = (SELECT count(*) FROM read_html_blocks('{TEST_DIR}/i341_h.html')) FROM read_html_blocks(['{TEST_DIR}/i341_h.html', '{TEST_DIR}/i341_nope.html'], allow_empty := true);
+----
+true
+
+query I
+SELECT count(*) > 0 FROM read_html_blocks(['{TEST_DIR}/i341_h.html', '{TEST_DIR}/i341_nope.html'], allow_empty := true);
+----
+true
+
+# A glob that matches nothing is skipped
+query I
+SELECT count(*) = (SELECT count(*) FROM read_html_blocks('{TEST_DIR}/i341_h.html')) FROM read_html_blocks(['{TEST_DIR}/i341_h.html', '{TEST_DIR}/i341_nomatch_*.html'], allow_empty := true);
+----
+true
+
+# A glob that matches nothing at all gives no rows, as read_xml does
+query I
+SELECT count(*) FROM read_html_blocks('{TEST_DIR}/i341_nomatch_*.html', allow_empty := true);
+----
+0
+
+query I
+SELECT count(*) FROM read_xml('{TEST_DIR}/i341_nomatch_*.xml', allow_empty := true, columns := {'v': 'INTEGER'});
+----
+0
+
+# Every path in the list missing: no rows, as read_xml does
+query I
+SELECT count(*) FROM read_html_blocks(['{TEST_DIR}/i341_nope.html', '{TEST_DIR}/i341_nope2.html'], allow_empty := true);
+----
+0
+
+query I
+SELECT count(*) FROM read_xml(['{TEST_DIR}/i341_nope.xml', '{TEST_DIR}/i341_nope2.xml'], allow_empty := true);
+----
+0
+
+# The result keeps its columns when no file matches
+query II
+SELECT column_name, column_type FROM (DESCRIBE SELECT * FROM read_html_blocks('{TEST_DIR}/i341_nomatch_*.html', allow_empty := true, filename := true)) WHERE column_name = 'filename';
+----
+filename	VARCHAR
+
+# allow_empty := false is the default
+statement error
+SELECT count(*) FROM read_html_blocks('{TEST_DIR}/i341_nomatch_*.html', allow_empty := false);
+----
+No files found
+
+query I
+SELECT count(*) > 0 FROM read_html_blocks(['{TEST_DIR}/i341_h.html', '{TEST_DIR}/i341_nope.html'], allow_empty := true, ignore_errors := true);
+----
+true

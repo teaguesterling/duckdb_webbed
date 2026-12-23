@@ -2677,13 +2677,16 @@ unique_ptr<FunctionData> WebbedDuckBlockFunctions::ReadHTMLBlocksBind(ClientCont
 	}
 
 	auto &fs = FileSystem::GetFileSystem(context);
-	// A pattern that matches nothing raises, ignore_errors or not: the rule of read_xml and read_json (#335)
-	for (auto &file : GlobFilePatterns(fs, file_patterns)) {
+	auto allow_empty_param = input.named_parameters.find("allow_empty");
+	bool allow_empty = allow_empty_param != input.named_parameters.end() && allow_empty_param->second.GetValue<bool>();
+	// A pattern that matches nothing raises, ignore_errors or not: the rule of read_xml and read_json (#335).
+	// allow_empty skips it, and no file at all reads as no rows, as in read_xml.
+	for (auto &file : GlobFilePatterns(fs, file_patterns, allow_empty)) {
 		result->file_sizes.push_back(GlobbedFileSize(file));
 		result->files.push_back(std::move(file.path));
 	}
 
-	if (result->files.empty()) {
+	if (result->files.empty() && !allow_empty) {
 		string pattern_str = file_patterns.size() == 1 ? file_patterns[0] : "provided patterns";
 		throw InvalidInputException("No files found matching pattern: %s", pattern_str);
 	}
@@ -3102,6 +3105,7 @@ void WebbedDuckBlockFunctions::Register(ExtensionLoader &loader) {
 	                       {
 	                           {"ignore_errors", LogicalType::BOOLEAN},
 	                           {"maximum_file_size", LogicalType::BIGINT},
+	                           {"allow_empty", LogicalType::BOOLEAN},
 	                           {"filename", LogicalType::ANY}, // BOOLEAN or VARCHAR (column name)
 	                           {"capture_attributes", LogicalType::ANY},
 	                           {"file_path", LogicalType::BOOLEAN},
@@ -3117,6 +3121,7 @@ void WebbedDuckBlockFunctions::Register(ExtensionLoader &loader) {
 	                       {
 	                           {"ignore_errors", LogicalType::BOOLEAN},
 	                           {"maximum_file_size", LogicalType::BIGINT},
+	                           {"allow_empty", LogicalType::BOOLEAN},
 	                           {"filename", LogicalType::ANY}, // BOOLEAN or VARCHAR (column name)
 	                           {"capture_attributes", LogicalType::ANY},
 	                           {"file_path", LogicalType::BOOLEAN},

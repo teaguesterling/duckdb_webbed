@@ -93,7 +93,7 @@ idx_t DOMsThatFit(ClientContext &context, idx_t file_size, idx_t bytes_per_file_
 //! Expand each file pattern to its matches, sorted within a pattern and kept in list order across patterns, with what
 //! the glob learned about each file. A pattern that matches nothing, a literal path included, raises an IOException
 //! naming it.
-vector<OpenFileInfo> GlobFilePatterns(FileSystem &fs, const vector<string> &patterns);
+vector<OpenFileInfo> GlobFilePatterns(FileSystem &fs, const vector<string> &patterns, bool allow_empty = false);
 //! The size a glob reported for a file, when the filesystem reports one.
 optional_idx GlobbedFileSize(const OpenFileInfo &file);
 

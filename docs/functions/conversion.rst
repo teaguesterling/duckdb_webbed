@@ -230,8 +230,11 @@ Convert HTML content into a list of structured document blocks. This function pa
   not bind as duck_blocks**; use ``true`` when the rows feed ``duck_block_utils``.
 - ``ignore_errors`` (``read_html_blocks`` and ``parse_html_blocks``): skip a file or input
   that fails as a document, such as one past ``maximum_file_size`` or libxml2's depth limit.
-  A path in a list that matches no file raises, as in ``read_xml``. Out of memory, IO errors
-  and interrupts still raise.
+  A path in a list that matches no file raises, as in ``read_xml``: see ``allow_empty``. Out of
+  memory, IO errors and interrupts still raise.
+- ``allow_empty`` (``read_html_blocks`` only): skip a path or glob that matches no file, as in
+  ``read_xml`` (default: false). When no path matches, the read returns no rows. A file that exists
+  and fails to read still raises, unless ``ignore_errors`` skips it.
 - ``maximum_file_size`` (``read_html_blocks`` only): the largest file to read, in bytes. A
   negative value raises an error.
 
