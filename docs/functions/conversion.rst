@@ -229,9 +229,9 @@ Convert HTML content into a list of structured document blocks. This function pa
   instead, as DuckDB's core readers allow, **but that shape is not the accepted type and will
   not bind as duck_blocks**; use ``true`` when the rows feed ``duck_block_utils``.
 - ``ignore_errors`` (``read_html_blocks`` and ``parse_html_blocks``): skip a file or input
-  that fails as a document, such as one past ``maximum_file_size`` or libxml2's depth limit,
-  and a path in a list that matches no file. Out of memory, IO errors and interrupts still
-  raise.
+  that fails as a document, such as one past ``maximum_file_size`` or libxml2's depth limit.
+  A path in a list that matches no file raises, as in ``read_xml``. Out of memory, IO errors
+  and interrupts still raise.
 - ``maximum_file_size`` (``read_html_blocks`` only): the largest file to read, in bytes. A
   negative value raises an error.
 

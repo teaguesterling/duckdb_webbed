@@ -2677,8 +2677,8 @@ unique_ptr<FunctionData> WebbedDuckBlockFunctions::ReadHTMLBlocksBind(ClientCont
 	}
 
 	auto &fs = FileSystem::GetFileSystem(context);
-	auto ignore_errors = FindNamedParameter(input.named_parameters, "ignore_errors");
-	for (auto &file : GlobFilePatterns(fs, file_patterns, ignore_errors && ignore_errors->GetValue<bool>())) {
+	// A pattern that matches nothing raises, ignore_errors or not: the rule of read_xml and read_json (#335)
+	for (auto &file : GlobFilePatterns(fs, file_patterns)) {
 		result->file_sizes.push_back(GlobbedFileSize(file));
 		result->files.push_back(std::move(file.path));
 	}
