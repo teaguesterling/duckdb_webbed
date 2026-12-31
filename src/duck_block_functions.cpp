@@ -83,6 +83,23 @@ static std::string GetVarcharField(const Value &val) {
 	return val.IsNull() ? std::string() : val.GetValue<string>();
 }
 
+// True when the next non-NULL block is an inline deeper than parent_level: the
+// same test ConsumeInlineChildren uses to start consuming.
+static bool HasInlineChildren(const vector<Value> &blocks_list, size_t parent_idx, int32_t parent_level) {
+	for (size_t i = parent_idx + 1; i < blocks_list.size(); i++) {
+		if (blocks_list[i].IsNull()) {
+			continue;
+		}
+		auto &next_struct = StructValue::GetChildren(blocks_list[i]);
+		if (GetVarcharField(next_struct[DuckBlockTypes::KIND_IDX]) != DuckBlockTypes::KIND_INLINE) {
+			return false;
+		}
+		Value lvl = next_struct[DuckBlockTypes::LEVEL_IDX];
+		return !lvl.IsNull() && lvl.GetValue<int32_t>() > parent_level;
+	}
+	return false;
+}
+
 // Helper to extract attributes MAP into std::map
 static std::map<std::string, std::string> ExtractAttributes(const Value &attrs_val) {
 	std::map<std::string, std::string> attrs;
@@ -1224,8 +1241,12 @@ static void WalkBlockNode(xmlNodePtr node, int32_t level, int32_t &order, DuckBl
 			}
 			attrs.emplace_back(std::string(DuckBlockTypes::ATTR_HEADING_LEVEL), std::string(1, tag[1]));
 			if (HasElementChildren(child)) {
-				blocks.Append(DuckBlockTypes::CreateBlock(DuckBlockTypes::TYPE_HEADING, "", Value::INTEGER(level),
-				                                          DuckBlockTypes::ENCODING_TEXT, attrs, order++));
+				// duck_blocks spec, "A heading may carry BOTH a flattened title and rich
+				// children": content keeps the flattened title (section lookup and slugs
+				// read it); the inline children beside it are authoritative.
+				blocks.Append(DuckBlockTypes::CreateBlock(DuckBlockTypes::TYPE_HEADING, GetNodeTextContent(child),
+				                                          Value::INTEGER(level), DuckBlockTypes::ENCODING_TEXT, attrs,
+				                                          order++));
 				ExtractInlineElements(child, level + 1, order, spec, blocks);
 			} else {
 				blocks.Append(DuckBlockTypes::CreateBlock(DuckBlockTypes::TYPE_HEADING, GetNodeTextContent(child),
@@ -1982,8 +2003,10 @@ void WebbedDuckBlockFunctions::DuckBlocksToHtmlFunction(DataChunk &args, Express
 					lvl = 6;
 				html << "<h" << lvl << PassthroughAttrs(attrs) << ">";
 
-				// Render block's own content if present
-				if (!content.empty()) {
+				// Render block's own content if present. With inline children beside it, a
+				// heading's content is the DERIVED flattened title and the children are
+				// authoritative (duck_blocks spec): writing both printed the title twice.
+				if (!content.empty() && !HasInlineChildren(blocks_list, block_idx, cur_level)) {
 					if (encoding == DuckBlockTypes::ENCODING_HTML) {
 						html << content;
 					} else {
