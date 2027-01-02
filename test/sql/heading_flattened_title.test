@@ -1,0 +1,72 @@
+# name: test/sql/heading_flattened_title.test
+# description: a heading with inline children keeps its flattened title in content
+# group: [sql]
+
+#
+# WHY: duck_blocks spec, "A heading may carry BOTH a flattened title and rich
+# children" (duck_block_utils docs/duck_blocks_spec.md, ruling 2026-09-01):
+# `content` keeps the flattened title, because slugs, section lookup and
+# section_id read that field. The inline children beside it are authoritative.
+#
+# webbed wrote content NULL for any heading with an element child. Section
+# lookup by title (panduck doc_section*, duckeye -S) then matched nothing on
+# every Sphinx page, because Sphinx puts a permalink <a>¶</a> in each heading.
+# Measured 2026-12-31 on docs.python.org's json page: `duckeye -S 'Basic Usage'`
+# found no section; only the slug `basic-usage` did.
+#
+
+require webbed
+
+# A Sphinx heading: text, then a permalink link.
+query I
+SELECT (html_to_duck_blocks('<h2>Basic Usage<a class="headerlink" href="#basic-usage" title="Link to this heading">¶</a></h2>'))[1].content;
+----
+Basic Usage¶
+
+# Formatting inside the title: content is the plain text.
+query I
+SELECT (html_to_duck_blocks('<h1>Chapter <strong>One</strong></h1>'))[1].content;
+----
+Chapter One
+
+# The inline children are still there, unchanged.
+query I
+SELECT [b.element_type FOR b IN html_to_duck_blocks('<h1>Chapter <strong>One</strong></h1>')];
+----
+[heading, text, bold]
+
+# A plain heading is unchanged: its text is its content, and it has no children.
+query II
+SELECT (html_to_duck_blocks('<h2>Field guide</h2>'))[1].content, len(html_to_duck_blocks('<h2>Field guide</h2>'));
+----
+Field guide	1
+
+# The round trip writes the title ONCE: the children win, the derived content is
+# not written beside them.
+query I
+SELECT duck_blocks_to_html(html_to_duck_blocks('<h1>Chapter <strong>One</strong></h1>'));
+----
+<h1 id="chapter-one">Chapter <strong>One</strong></h1>
+
+# The same for blocks built by hand, as another reader (markdown) writes them:
+# derived content plus children gives the children only.
+query I
+SELECT duck_blocks_to_html([
+    {kind: 'block', element_type: 'heading', content: 'Chapter One', level: 1,
+     encoding: 'text', attributes: MAP{'heading_level': '1'}, element_order: 0},
+    {kind: 'inline', element_type: 'text', content: 'Chapter ', level: 2,
+     encoding: 'text', attributes: MAP{}, element_order: 1},
+    {kind: 'inline', element_type: 'bold', content: 'One', level: 2,
+     encoding: 'text', attributes: MAP{}, element_order: 2}
+]);
+----
+<h1>Chapter <strong>One</strong></h1>
+
+# A heading with content and NO children still writes its content.
+query I
+SELECT duck_blocks_to_html([
+    {kind: 'block', element_type: 'heading', content: 'Plain', level: 1,
+     encoding: 'text', attributes: MAP{'heading_level': '2'}, element_order: 0}
+]);
+----
+<h2>Plain</h2>
